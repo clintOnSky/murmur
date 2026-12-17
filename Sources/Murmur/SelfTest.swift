@@ -1,0 +1,227 @@
+import AVFoundation
+
+/// `Murmur --selftest file.wav ...` plays each recording through the real pipeline at
+/// real-time speed (as if someone were talking) and reports how long after "letting go"
+/// the text is ready. Used to measure speed without holding Fn.
+enum SelfTest {
+    static func run(_ paths: [String]) {
+        let settings = Settings.load()
+        let transcriber = Transcriber()
+        let env = ProcessInfo.processInfo.environment
+        transcriber.fitAudioContext = env["MURMUR_FITCTX"] == "1"
+        let chunking = env["MURMUR_NOCHUNK"] != "1"
+        let loaded = DispatchSemaphore(value: 0)
+        let started = Date()
+        transcriber.load(model: settings.modelURL) { error in
+            if let error { print("load failed: \(error)") }
+            loaded.signal()
+        }
+        waitPumpingMain(loaded)
+        print(String(format: "model: %@ (loaded in %.1fs), language: %@, cleanup: %@",
+                     settings.whisperModel, Date().timeIntervalSince(started), settings.language, settings.cleanup))
+
+        for path in paths {
+            guard let audio = read(path) else { print("can't read \(path)"); continue }
+            let rate = Int(AudioRecorder.sampleRate)
+            let session = TranscriptSession()
+            var sent = 0, pieces = 0
+            var heard = 0
+            // As the app does when you press the shortcut.
+            transcriber.warmUp()
+            if settings.useAI { Cleanup.prepareModel(settings) }
+            // Feed the audio in 0.3 s steps, in real time.
+            while heard < audio.count {
+                heard = min(audio.count, heard + rate * 3 / 10)
+                if chunking, let cut = AudioRecorder.cutPoint(in: Array(audio[0..<heard]), from: sent) {
+                    transcriber.enqueue(Array(audio[sent..<cut]), into: session, language: settings.language, vocabulary: settings.vocabulary)
+                    print(String(format: "  cut at %.1fs", Double(cut) / Double(rate)))
+                    sent = cut; pieces += 1
+                }
+                Thread.sleep(forTimeInterval: 0.3)
+            }
+            let released = Date()
+            if sent < audio.count {
+                transcriber.enqueue(Array(audio[sent...]), into: session, language: settings.language, vocabulary: settings.vocabulary)
+                pieces += 1
+            }
+            let done = DispatchSemaphore(value: 0)
+            var raw = ""
+            transcriber.finish(session) { raw = $0; done.signal() }
+            waitPumpingMain(done)
+            let latency = Date().timeIntervalSince(released)
+            var cleaned = RuleCleaner.clean(raw, style: "neutral")
+            let polishStarted = Date()
+            if settings.useAI {
+                let polished = DispatchSemaphore(value: 0)
+                Cleanup.polish(cleaned, settings: settings, appName: nil, bundleID: nil) { text, _ in cleaned = text; polished.signal() }
+                waitPumpingMain(polished)
+            }
+            print(String(format: "\n%@: %.1fs of speech in %d piece(s) -> whisper done %.2fs after release, cleanup +%.2fs",
+                         (path as NSString).lastPathComponent, Double(audio.count) / Double(rate), pieces, latency,
+                         Date().timeIntervalSince(polishStarted)))
+            let speech = Transcriber.speechSeconds(audio)
+            let typed = speech >= Transcriber.minimumSpeech && !Transcriber.isPhantom(raw, speech: speech)
+            print(String(format: "  speech:  %.2fs -> %@", speech, typed ? "typed" : "nothing typed"))
+            print("  heard:   \(raw)")
+            print("  cleaned: \(cleaned)")
+        }
+    }
+
+    /// `Murmur --meetingtest you.wav them.wav` runs a pretend call through the meeting pipeline:
+    /// both sides chunked at pauses, transcribed with timestamps, echo removed, then notes written
+    /// by the local model. Prints the transcript, the notes and the timings. Saves nothing.
+    static func meeting(you youPath: String, them themPath: String) {
+        let settings = Settings.load()
+        let transcriber = Transcriber()
+        let loaded = DispatchSemaphore(value: 0)
+        transcriber.load(model: settings.modelURL) { error in
+            if let error { print("load failed: \(error)") }
+            loaded.signal()
+        }
+        waitPumpingMain(loaded)
+        guard let you = read(youPath), let them = read(themPath) else { print("can't read the audio"); return }
+        let rate = Int(AudioRecorder.sampleRate)
+        print(String(format: "you: %.0fs, them: %.0fs", Double(you.count) / Double(rate), Double(them.count) / Double(rate)))
+
+        var meeting = Meeting(title: "Test call", app: "Test")
+        let started = Date()
+        var segments: [MeetingSegment] = []
+        let lock = NSLock()
+        let group = DispatchGroup()
+        for (speaker, audio) in [(MeetingSegment.Speaker.you, you), (.them, them)] {
+            let channel = Channel(speaker: speaker, saveTo: nil)
+            var fed = 0
+            func send(flush: Bool) {
+                while let piece = channel.takePiece(flush: flush) {
+                    print(String(format: "  %@ piece at %.1fs, %.1fs long", speaker.label, piece.offset, Double(piece.audio.count) / Double(rate)))
+                    group.enter()
+                    let previous = channel.lastText
+                    transcriber.transcribeTimed(piece.audio, language: settings.language, vocabulary: settings.vocabulary,
+                                                previousText: previous) { parts in
+                        lock.lock()
+                        segments += parts.map { MeetingSegment(speaker: speaker, start: piece.offset + $0.start, end: piece.offset + $0.end, text: $0.text) }
+                        lock.unlock()
+                        channel.remember(parts.map(\.text).joined(separator: " "))
+                        group.leave()
+                    }
+                    if !flush { break }
+                }
+            }
+            while fed < audio.count {
+                let next = min(audio.count, fed + rate)
+                channel.append(Array(audio[fed..<next]))
+                fed = next
+                send(flush: false)
+            }
+            send(flush: true)
+        }
+        let done = DispatchSemaphore(value: 0)
+        group.notify(queue: .global()) { done.signal() }
+        waitPumpingMain(done)
+        meeting.segments = Meeting.sortedWithoutEcho(segments)
+        print(String(format: "\ntranscribed in %.1fs, %d lines (%d before echo removal)\n", Date().timeIntervalSince(started),
+                     meeting.segments.count, segments.count))
+        print(meeting.transcriptText)
+
+        let models = DispatchSemaphore(value: 0)
+        AIModels.refresh(settings) { models.signal() }
+        waitPumpingMain(models)
+        guard let model = MeetingNotes.model(settings, installed: AIModels.installed) else { print("\nno Ollama model for notes"); return }
+        print("\nwriting notes with \(model)…")
+        let notesStarted = Date()
+        let written = DispatchSemaphore(value: 0)
+        MeetingNotes.write(for: meeting, settings: settings, model: model) { result in
+            switch result {
+            case .success(let notes):
+                print("title: \(notes.title)\n\(notes.notes)")
+                if ProcessInfo.processInfo.environment["MURMUR_SAVE"] == "1" {
+                    meeting.title = notes.title
+                    meeting.summary = notes.notes
+                    meeting.summaryModel = model
+                    meeting.status = .done
+                    meeting.endedAt = meeting.startedAt.addingTimeInterval(Double(you.count) / Double(rate))
+                    let store = MeetingStore()
+                    store.update(meeting)
+                    store.flush()
+                    print("saved to \(meeting.folder.path)")
+                }
+            case .failure(let error): print("failed: \(error)")
+            }
+            written.signal()
+        }
+        waitPumpingMain(written)
+        print(String(format: "\nnotes took %.1fs", Date().timeIntervalSince(notesStarted)))
+    }
+
+    /// `Murmur --livetest a.wav ...` plays each recording into Apple's live recognizer in real time and
+    /// prints what Murmur would type as it goes (settled text, plus the guess shown in brackets).
+    static func live(_ paths: [String]) {
+        guard #available(macOS 26.0, *) else { print("live typing needs macOS 26"); return }
+        let settings = Settings.load()
+        let sem = DispatchSemaphore(value: 0)
+        var status = LiveTranscriber.Status.unsupported
+        Task { status = await LiveTranscriber.status(language: settings.language); sem.signal() }
+        waitPumpingMain(sem)
+        print("status: \(status)")
+        if status == .needsDownload {
+            print("downloading Apple's speech model…")
+            Task {
+                do { try await LiveTranscriber.download(language: settings.language) { print(String(format: "  %.0f%%", $0 * 100)) } }
+                catch { print("download failed: \(error)") }
+                sem.signal()
+            }
+            waitPumpingMain(sem)
+        }
+        for path in paths {
+            guard let audio = read(path) else { print("can't read \(path)"); continue }
+            print("\n\((path as NSString).lastPathComponent): \(String(format: "%.1f", Double(audio.count) / AudioRecorder.sampleRate))s")
+            let live = LiveTranscriber()
+            let started = Date()
+            var first: Double?
+            let typing = LiveTyping.test(live)
+            Typer.dryRun = { text in
+                let t = Date().timeIntervalSince(started)
+                if first == nil { first = t }
+                print(String(format: "  %5.2fs  types: %@", t, text))
+            }
+            live.start(language: settings.language, vocabulary: settings.vocabulary)
+            let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: AudioRecorder.sampleRate, channels: 1, interleaved: false)!
+            let step = Int(AudioRecorder.sampleRate / 10)
+            var i = 0
+            while i < audio.count {
+                let n = min(step, audio.count - i)
+                let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n))!
+                buffer.frameLength = AVAudioFrameCount(n)
+                audio.withUnsafeBufferPointer { src in buffer.floatChannelData![0].update(from: src.baseAddress! + i, count: n) }
+                live.feed(buffer)
+                i += n
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            }
+            typing.finishTyping()
+            print(String(format: "  first words typed after %.2fs", first ?? -1))
+            print("  on screen when you let go: \(typing.typed)")
+        }
+    }
+
+    private static func waitPumpingMain(_ sem: DispatchSemaphore) {
+        while sem.wait(timeout: .now()) == .timedOut {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+    }
+
+    private static func read(_ path: String) -> [Float]? {
+        guard let file = try? AVAudioFile(forReading: URL(fileURLWithPath: path)),
+              let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: AudioRecorder.sampleRate, channels: 1, interleaved: false),
+              let converter = AVAudioConverter(from: file.processingFormat, to: format),
+              let input = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
+              (try? file.read(into: input)) != nil,
+              let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(Double(file.length) * format.sampleRate / file.processingFormat.sampleRate) + 1024)
+        else { return nil }
+        var fed = false
+        converter.convert(to: output, error: nil) { _, status in
+            if fed { status.pointee = .endOfStream; return nil }
+            fed = true; status.pointee = .haveData; return input
+        }
+        return Array(UnsafeBufferPointer(start: output.floatChannelData![0], count: Int(output.frameLength)))
+    }
+}

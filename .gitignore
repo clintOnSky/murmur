@@ -1,0 +1,9 @@
+.DS_Store
+.build/
+build/
+dist/
+vendor/
+Icon/out/
+*.log
+.env*
+*.p12
