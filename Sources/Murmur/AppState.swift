@@ -11,7 +11,7 @@ final class AppState: ObservableObject {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .home: "Home"
+            case .home: "History"
             case .meetings: "Meetings"
             case .dictionary: "Dictionary"
             case .styles: "Styles"
@@ -20,7 +20,7 @@ final class AppState: ObservableObject {
         }
         var symbol: String {
             switch self {
-            case .home: "house"
+            case .home: "clock"
             case .meetings: "person.2.wave.2"
             case .dictionary: "character.book.closed"
             case .styles: "textformat"
@@ -128,13 +128,8 @@ final class AppState: ObservableObject {
     }
 }
 
-/// Murmur's colours, taken from the icon: night indigo and the amber text cursor.
+/// The amber of the icon's text cursor: the recording and "them" colour. Everything else uses the Mac's accent colour.
 extension Color {
-    static let murmurIndigo = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.56, green: 0.58, blue: 1.0, alpha: 1)
-            : NSColor(srgbRed: 0.26, green: 0.28, blue: 0.66, alpha: 1)
-    })
     static let murmurAmber = Color(nsColor: NSColor(srgbRed: 1.0, green: 0.62, blue: 0.27, alpha: 1))
 }
 

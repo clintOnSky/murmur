@@ -50,7 +50,7 @@ struct Settings: Codable, Equatable {
 
     /// Type words while you talk (Apple's live recognizer, macOS 26+), then swap them for
     /// Whisper's cleaned-up text when you let go. Off: everything is pasted at the end.
-    var liveTyping: Bool = false
+    var livePreview: Bool = false
 
     /// Hold shorter than this (seconds) counts as an accidental tap and is ignored.
     var minimumHold: Double = 0.3
@@ -133,7 +133,7 @@ extension Settings {
         defaultStyle = read(.defaultStyle, defaultStyle)
         styles = read(.styles, styles)
         shortcut = read(.shortcut, shortcut)
-        liveTyping = read(.liveTyping, liveTyping)
+        livePreview = read(.livePreview, livePreview)
         if shortcut.problem != nil { shortcut = .fn }
         minimumHold = read(.minimumHold, minimumHold)
         playSounds = read(.playSounds, playSounds)

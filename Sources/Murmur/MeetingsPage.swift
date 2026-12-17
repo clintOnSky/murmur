@@ -72,14 +72,11 @@ private struct RecordButton: View {
                     Text("Record a meeting")
                 }
             }
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(recorder.isRecording ? Color.red : Color.murmurIndigo))
         }
-        .buttonStyle(.plain)
+        .controlSize(.large)
+        .buttonStyle(.bordered)
+        .tint(recorder.isRecording ? .red : nil)
     }
 }
 
@@ -109,7 +106,7 @@ private struct MeetingListRow: View {
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(selected ? Color.murmurIndigo.opacity(0.14) : Color.primary.opacity(hovered ? 0.05 : 0)))
+            .fill(selected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(hovered ? 0.05 : 0)))
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
     }
@@ -118,7 +115,7 @@ private struct MeetingListRow: View {
 private struct MeetingsIntro: View {
     var body: some View {
         VStack(spacing: 14) {
-            Image(systemName: "person.2.wave.2").font(.system(size: 34)).foregroundStyle(Color.murmurIndigo)
+            Image(systemName: "person.2.wave.2").font(.system(size: 34)).foregroundStyle(Color.accentColor)
             Text("Notes for your calls").font(.system(size: 20, weight: .semibold))
             Text("""
             When Zoom, Google Meet, Teams, FaceTime or Slack starts using your microphone, Murmur offers to take notes. \
@@ -210,17 +207,24 @@ private struct MeetingDetail: View {
     }
 
     private var actions: some View {
-        HStack(spacing: 2) {
-            HoverIconButton(symbol: "doc.on.doc", help: "Copy notes and transcript as Markdown") { Paster.copy(meeting.markdown) }
-            HoverIconButton(symbol: "square.and.arrow.down", help: "Save as a Markdown file") { export() }
-            HoverIconButton(symbol: "folder", help: "Show audio and files in Finder") {
-                NSWorkspace.shared.activateFileViewerSelecting([meeting.folder])
-            }
-            if !live {
-                HoverIconButton(symbol: "sparkles", help: "Write the notes again") { state.summarize?(meeting.id) }
-                HoverIconButton(symbol: "trash", help: "Delete", role: .destructive) { confirmDelete = true }
-            }
+        HStack(spacing: 6) {
+            Button { Paster.copy(meeting.markdown) } label: { Label("Copy", systemImage: "doc.on.doc") }
+                .help("Copy notes and transcript as Markdown")
+            Menu {
+                Button("Save as Markdown…") { export() }
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([meeting.folder]) }
+                if !live {
+                    Button("Write the notes again") { state.summarize?(meeting.id) }
+                    Divider()
+                    Button("Delete…", role: .destructive) { confirmDelete = true }
+                }
+            } label: { Image(systemName: "ellipsis") }
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("More")
         }
+        .controlSize(.small)
+        .buttonStyle(.bordered)
     }
 
     private func export() {
@@ -239,7 +243,7 @@ private struct StatusBadge: View {
         let (text, color): (String, Color) = switch status {
         case .recording: ("Recording", .red)
         case .transcribing: ("Transcribing", .orange)
-        case .summarizing: ("Writing notes", .murmurIndigo)
+        case .summarizing: ("Writing notes", .accentColor)
         case .failed: ("Problem", .orange)
         case .done: ("", .clear)
         }
@@ -311,7 +315,7 @@ private struct MarkdownNotes: View {
                         .padding(.top, 10)
                 } else if line.hasPrefix("- [ ]") || line.hasPrefix("- [x]") {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Image(systemName: line.hasPrefix("- [x]") ? "checkmark.square" : "square").foregroundStyle(Color.murmurIndigo)
+                        Image(systemName: line.hasPrefix("- [x]") ? "checkmark.square" : "square").foregroundStyle(Color.accentColor)
                         Text(inline(String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)))
                     }
                 } else if line.hasPrefix("- ") || line.hasPrefix("* ") {
@@ -353,7 +357,7 @@ private struct TranscriptView: View {
                                 .frame(width: 44, alignment: .trailing)
                             Text(segment.speaker.label)
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(segment.speaker == .you ? Color.murmurIndigo : Color.murmurAmber)
+                                .foregroundStyle(segment.speaker == .you ? Color.accentColor : Color.murmurAmber)
                                 .frame(width: 40, alignment: .leading)
                             Text(segment.text).font(.system(size: 14)).textSelection(.enabled).lineSpacing(2)
                         }

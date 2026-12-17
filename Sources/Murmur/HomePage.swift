@@ -1,29 +1,17 @@
 import SwiftUI
 
-/// Greeting, a few numbers about your dictation, and everything you've dictated, by day.
+/// Everything you've dictated, by day, with a one-line tally under the title.
 struct HomePage: View {
     @ObservedObject var history: HistoryStore
     let shortcut: String
     @State private var query = ""
 
-    private var greeting: String {
-        switch Calendar.current.component(.hour, from: Date()) {
-        case 5..<12: "Good morning"
-        case 12..<17: "Good afternoon"
-        default: "Good evening"
-        }
-    }
-
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                PageHeader(title: greeting, subtitle: "Hold \(shortcut) anywhere and talk. Murmur types it for you, entirely on this Mac.")
-                StatsRow(entries: history.entries)
-                HStack {
-                    Text("History").font(.system(size: 15, weight: .semibold))
-                    Spacer()
-                    SearchField(text: $query, prompt: "Search dictations")
-                        .frame(width: 240)
+            VStack(alignment: .leading, spacing: 22) {
+                PageHeader(title: "History", subtitle: Tally(entries: history.entries).line(shortcut: shortcut)) {
+                    SearchField(text: $query, prompt: "Search")
+                        .frame(width: 220)
                 }
                 HistoryList(history: history, query: query, shortcut: shortcut)
             }
@@ -36,52 +24,23 @@ struct HomePage: View {
     }
 }
 
-private struct StatsRow: View {
+/// Words dictated, speaking speed, and time saved against typing at 40 words a minute.
+private struct Tally {
     let entries: [HistoryEntry]
 
-    private var words: Int { entries.reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count } }
-    private var speakingMinutes: Double { entries.reduce(0) { $0 + $1.seconds } / 60 }
-    /// Typing at 40 words a minute versus speaking.
-    private var minutesSaved: Double { max(0, Double(words) / 40 - speakingMinutes) }
-    private var streak: Int {
-        let days = Set(entries.map { Calendar.current.startOfDay(for: $0.date) })
-        var day = Calendar.current.startOfDay(for: Date())
-        if !days.contains(day) { day = Calendar.current.date(byAdding: .day, value: -1, to: day)! }
-        var count = 0
-        while days.contains(day) {
-            count += 1
-            day = Calendar.current.date(byAdding: .day, value: -1, to: day)!
-        }
-        return count
-    }
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Stat(value: words.formatted(), label: "words dictated", symbol: "text.word.spacing")
-            Stat(value: speakingMinutes > 0.2 ? "\(Int(Double(words) / speakingMinutes))" : "–", label: "words a minute", symbol: "speedometer")
-            Stat(value: Self.duration(minutesSaved), label: "saved vs typing", symbol: "clock.arrow.circlepath")
-            Stat(value: "\(streak)", label: streak == 1 ? "day streak" : "days streak", symbol: "flame")
-        }
+    func line(shortcut: String) -> String {
+        let words = entries.reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count }
+        guard words > 0 else { return "Hold \(shortcut) anywhere and talk." }
+        let minutes = entries.reduce(0) { $0 + $1.seconds } / 60
+        var parts = ["\(words.formatted()) words"]
+        if minutes > 0.2 { parts.append("\(Int(Double(words) / minutes)) a minute") }
+        let saved = max(0, Double(words) / 40 - minutes)
+        if saved >= 1 { parts.append("about \(Self.duration(saved)) saved over typing") }
+        return parts.joined(separator: " · ")
     }
 
     static func duration(_ minutes: Double) -> String {
-        minutes < 60 ? "\(Int(minutes))m" : String(format: "%dh %02dm", Int(minutes) / 60, Int(minutes) % 60)
-    }
-}
-
-private struct Stat: View {
-    let value: String
-    let label: String
-    let symbol: String
-
-    var body: some View {
-        Card(padding: 14) {
-            VStack(alignment: .leading, spacing: 6) {
-                Image(systemName: symbol).font(.system(size: 13)).foregroundStyle(Color.murmurIndigo)
-                Text(value).font(.system(size: 24, weight: .semibold).monospacedDigit()).tracking(-0.5)
-                Text(label).font(.system(size: 12)).foregroundStyle(.secondary)
-            }
-        }
+        minutes < 60 ? "\(Int(minutes)) min" : String(format: "%d h %02d min", Int(minutes) / 60, Int(minutes) % 60)
     }
 }
 
@@ -175,7 +134,7 @@ private struct HistoryRow: View {
                     if entry.cleaned, entry.raw != entry.text {
                         Text("·")
                         Button(showRaw ? "Hide what you said" : "What you said") { showRaw.toggle() }
-                            .buttonStyle(.plain).foregroundStyle(Color.murmurIndigo)
+                            .buttonStyle(.plain).foregroundStyle(Color.accentColor)
                     }
                 }
                 .font(.system(size: 11))

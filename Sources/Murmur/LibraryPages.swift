@@ -13,7 +13,7 @@ struct DictionaryPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                PageHeader(title: "Dictionary", subtitle: "Teach Murmur names, jargon and shortcuts.")
+                PageHeader(title: "Dictionary")
 
                 VStack(alignment: .leading, spacing: 10) {
                     SectionTitle("Words", detail: "Names and terms Murmur should always spell this way.")
@@ -100,7 +100,7 @@ private struct WordChip: View {
             .help("Remove \(word)")
         }
         .padding(.leading, 10).padding(.trailing, 8).padding(.vertical, 5)
-        .background(Capsule().fill(Color.murmurIndigo.opacity(hovered ? 0.16 : 0.1)))
+        .background(Capsule().fill(Color.primary.opacity(hovered ? 0.09 : 0.06)))
         .onHover { hovered = $0 }
     }
 }
@@ -149,7 +149,7 @@ struct StylesPage: View {
                 if !state.settings.useAI {
                     Card {
                         HStack(spacing: 10) {
-                            Image(systemName: "info.circle").foregroundStyle(Color.murmurIndigo)
+                            Image(systemName: "info.circle").foregroundStyle(Color.accentColor)
                             Text("Styles are applied by the AI cleanup. Turn it on in Settings › Cleanup.")
                                 .font(.system(size: 13))
                             Spacer()
@@ -159,30 +159,29 @@ struct StylesPage: View {
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
-                    SectionTitle("Styles", detail: "Plain instructions for each tone. Edit them to taste.")
+                    SectionTitle("Tones", detail: "Plain instructions for each tone. Edit them to taste.")
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 12)], spacing: 12) {
                         ForEach(styleNames, id: \.self) { name in
                             StyleCard(name: name,
-                                      isDefault: state.settings.defaultStyle == name,
                                       text: Binding(get: { state.settings.styles[name] ?? "" },
-                                                    set: { state.settings.styles[name] = $0 }),
-                                      makeDefault: { state.settings.defaultStyle = name })
+                                                    set: { state.settings.styles[name] = $0 }))
                         }
                     }
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .firstTextBaseline) {
-                        SectionTitle("Apps", detail: "Every other app uses \(state.settings.defaultStyle.capitalized).")
+                        SectionTitle("Apps", detail: "The style Murmur uses in each app.")
                         Spacer()
                         AddAppMenu()
                     }
                     Card(padding: 0) {
                         VStack(spacing: 0) {
-                            ForEach(Array(sortedApps.enumerated()), id: \.element) { index, bundleID in
-                                if index > 0 { Divider() }
+                            ForEach(sortedApps, id: \.self) { bundleID in
                                 AppStyleRow(bundleID: bundleID, styles: styleNames)
+                                Divider()
                             }
+                            OtherAppsRow(styles: styleNames)
                         }
                     }
                 }
@@ -201,9 +200,7 @@ struct StylesPage: View {
 
 private struct StyleCard: View {
     let name: String
-    let isDefault: Bool
     @Binding var text: String
-    let makeDefault: () -> Void
 
     private var example: String {
         switch name {
@@ -217,19 +214,7 @@ private struct StyleCard: View {
     var body: some View {
         Card {
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text(name.capitalized).font(.system(size: 14, weight: .semibold))
-                    if isDefault {
-                        Text("Default").font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Color.murmurIndigo)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Capsule().fill(Color.murmurIndigo.opacity(0.12)))
-                    }
-                    Spacer()
-                    if !isDefault {
-                        Button("Make default", action: makeDefault).buttonStyle(.link).font(.system(size: 12))
-                    }
-                }
+                Text(name.capitalized).font(.system(size: 14, weight: .semibold))
                 Text(example)
                     .font(.system(size: 13, design: name == "verbatim" ? .monospaced : .default))
                     .padding(.horizontal, 10).padding(.vertical, 6)
@@ -275,6 +260,29 @@ private struct AppStyleRow: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
         .onHover { hovered = $0 }
+    }
+}
+
+/// The style for every app not listed above.
+private struct OtherAppsRow: View {
+    @EnvironmentObject var state: AppState
+    let styles: [String]
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "square.grid.2x2").font(.system(size: 14)).foregroundStyle(.secondary)
+                .frame(width: 22, height: 22)
+            Text("All other apps").font(.system(size: 13))
+            Spacer()
+            Picker("", selection: $state.settings.defaultStyle) {
+                ForEach(styles, id: \.self) { Text($0.capitalized).tag($0) }
+            }
+            .labelsHidden()
+            .frame(width: 130)
+            Color.clear.frame(width: 26, height: 24)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
     }
 }
 

@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import AVFoundation
 
 /// `Murmur --selftest file.wav ...` plays each recording through the real pipeline at
@@ -154,9 +156,10 @@ enum SelfTest {
     }
 
     /// `Murmur --livetest a.wav ...` plays each recording into Apple's live recognizer in real time and
-    /// prints what Murmur would type as it goes (settled text, plus the guess shown in brackets).
-    static func live(_ paths: [String]) {
-        guard #available(macOS 26.0, *) else { print("live typing needs macOS 26"); return }
+    /// prints what the live preview shows as it goes (settled words, then the guess in brackets).
+    /// `--overlaydemo a.wav` also shows it in the floating bar, as during a dictation.
+    static func live(_ paths: [String], overlay: OverlayController? = nil) {
+        guard #available(macOS 26.0, *) else { print("live preview needs macOS 26"); return }
         let settings = Settings.load()
         let sem = DispatchSemaphore(value: 0)
         var status = LiveTranscriber.Status.unsupported
@@ -178,12 +181,14 @@ enum SelfTest {
             let live = LiveTranscriber()
             let started = Date()
             var first: Double?
-            let typing = LiveTyping.test(live)
-            Typer.dryRun = { text in
+            var level: Float = 0
+            live.onUpdate = { settled, guess in
                 let t = Date().timeIntervalSince(started)
                 if first == nil { first = t }
-                print(String(format: "  %5.2fs  types: %@", t, text))
+                print(String(format: "  %5.2fs  %@ [%@]", t, settled, guess))
+                overlay?.showLive(settled: settled, guess: guess)
             }
+            overlay?.show(.listening, levelSource: { level })
             live.start(language: settings.language, vocabulary: settings.vocabulary)
             let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: AudioRecorder.sampleRate, channels: 1, interleaved: false)!
             let step = Int(AudioRecorder.sampleRate / 10)
@@ -194,13 +199,63 @@ enum SelfTest {
                 buffer.frameLength = AVAudioFrameCount(n)
                 audio.withUnsafeBufferPointer { src in buffer.floatChannelData![0].update(from: src.baseAddress! + i, count: n) }
                 live.feed(buffer)
+                let chunk = audio[i..<(i + n)]
+                level = AudioRecorder.meterLevel((chunk.map { $0 * $0 }.reduce(0, +) / Float(n)).squareRoot())
                 i += n
                 RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                if let overlay, let dir = ProcessInfo.processInfo.environment["MURMUR_SHOTS"], (i / step) % 10 == 0 {
+                    shoot(overlay, to: "\(dir)/\(i / step).png")
+                }
             }
-            typing.finishTyping()
-            print(String(format: "  first words typed after %.2fs", first ?? -1))
-            print("  on screen when you let go: \(typing.typed)")
+            print(String(format: "  first words after %.2fs", first ?? -1))
+            if let overlay {
+                overlay.show(.working)
+                RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+                if let dir = ProcessInfo.processInfo.environment["MURMUR_SHOTS"] { shoot(overlay, to: "\(dir)/working.png") }
+                overlay.hide()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+            }
+            live.stop()
         }
+    }
+
+    static func snapshots(to dir: String) {
+        let history = HistoryStore()
+        let meetings = MeetingStore()
+        let recorder = MeetingRecorder(store: meetings, transcriber: Transcriber()) { Settings.load() }
+        let state = AppState(settings: Settings.load(), history: history, meetings: meetings, recorder: recorder)
+        state.status = "Ready. Hold \(state.settings.shortcut.display) and talk."
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 680),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: MainView().environmentObject(state))
+        window.center()
+        window.orderFrontRegardless()
+        for (name, look) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            window.appearance = NSAppearance(named: look)
+            for page in AppState.Page.allCases {
+                state.page = page
+                let tall = page == .settings
+                window.setContentSize(NSSize(width: 1000, height: tall ? 1300 : 680))
+                RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                p.arguments = ["-x", "-o", "-l", String(window.windowNumber), "\(dir)/\(page.rawValue)-\(name).png"]
+                try? p.run()
+                p.waitUntilExit()
+            }
+        }
+    }
+
+    private static func shoot(_ overlay: OverlayController, to path: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        p.arguments = ["-x", "-o", "-l", String(overlay.windowNumber), path]
+        try? p.run()
+        p.waitUntilExit()
     }
 
     private static func waitPumpingMain(_ sem: DispatchSemaphore) {

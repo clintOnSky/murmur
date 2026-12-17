@@ -1,51 +1,58 @@
 import AppKit
 import SwiftUI
 
-/// Every option in plain words. Changes save and apply immediately.
+/// Every option in plain words, laid out like System Settings. Changes save and apply immediately.
 struct SettingsPage: View {
     @EnvironmentObject var state: AppState
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                PageHeader(title: "Settings", subtitle: "Everything runs on this Mac. Nothing you say leaves it.")
-                DictationSection()
-                CleanupSection()
-                MeetingsSection()
-                PermissionsSection()
-                GeneralSection()
-                Text("Murmur \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") · speech by whisper.cpp · notes and cleanup by Ollama")
+        Form {
+            DictationSection()
+            CleanupSection()
+            MeetingsSection()
+            PermissionsSection()
+            GeneralSection()
+            Section {
+            } footer: {
+                Text("Murmur \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") · speech by whisper.cpp · notes and cleanup by Ollama · everything runs on this Mac")
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(32)
-            .padding(.top, 8)
-            .frame(maxWidth: 720, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            PageHeader(title: "Settings")
+                .padding(.horizontal, 38)
+                .padding(.top, 36)
+                .padding(.bottom, 4)
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
+                .background(Color(nsColor: .textBackgroundColor))
+        }
+        .frame(maxWidth: 760)
+        .frame(maxWidth: .infinity)
         .onAppear { state.refreshModels() }
     }
 }
 
-/// One labelled line inside a settings card: title and help on the left, the control on the right.
+/// One setting: title and help on the left, the control on the right, as in System Settings.
 private struct SettingRow<Control: View>: View {
     let title: String
     var detail: String = ""
+    var detailIsProblem = false
     @ViewBuilder var control: Control
 
     var body: some View {
-        HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 13))
-                if !detail.isEmpty {
-                    Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+        LabeledContent {
+            control.fixedSize()
+        } label: {
+            Text(title)
+            if !detail.isEmpty {
+                Text(detail).foregroundStyle(detailIsProblem ? Color.orange : Color.secondary)
             }
-            Spacer(minLength: 12)
-            control
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
     }
 }
 
@@ -54,24 +61,7 @@ private struct SettingsCard<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary).padding(.leading, 4)
-            Card(padding: 0) {
-                _VariadicView.Tree(DividedLayout()) { content }
-            }
-        }
-    }
-}
-
-/// Puts a divider between the rows of a card.
-private struct DividedLayout: _VariadicView_MultiViewRoot {
-    func body(children: _VariadicView.Children) -> some View {
-        VStack(spacing: 0) {
-            ForEach(children) { child in
-                child
-                if child.id != children.last?.id { Divider().padding(.leading, 16) }
-            }
-        }
+        Section(title) { content }
     }
 }
 
@@ -98,24 +88,17 @@ private struct ShortcutRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Shortcut").font(.system(size: 13))
-                Text(detail).font(.system(size: 11))
-                    .foregroundStyle(note?.isProblem == true && !recording ? Color.orange : Color.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        SettingRow(title: "Shortcut", detail: detail, detailIsProblem: note?.isProblem == true && !recording) {
+            HStack(spacing: 6) {
+                if shortcut != .fn && !recording {
+                    Button { set(.fn) } label: { Image(systemName: "arrow.counterclockwise") }
+                        .buttonStyle(.borderless).help("Back to fn")
+                }
+                Button { recording ? stop() : start() } label: { field }
+                    .buttonStyle(.plain)
+                    .help("Click, then press a new shortcut")
             }
-            Spacer(minLength: 12)
-            if shortcut != .fn && !recording {
-                Button { set(.fn) } label: { Image(systemName: "arrow.counterclockwise") }
-                    .buttonStyle(.borderless).help("Back to fn")
-            }
-            Button { recording ? stop() : start() } label: { field }
-                .buttonStyle(.plain)
-                .help("Click, then press a new shortcut")
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
         .onDisappear { stop() }
     }
 
@@ -220,35 +203,35 @@ private struct Keycap: View {
     }
 }
 
-/// Words appear while you talk; swapped for the cleaned-up text when you let go.
-private struct LiveTypingRow: View {
+/// Shows what you're saying in the floating bar while you talk.
+private struct LivePreviewRow: View {
     @EnvironmentObject var state: AppState
 
     private var detail: String {
         switch state.live {
-        case .unsupported: "Types your words as you talk. Needs macOS 26, and a language Apple's live recognizer supports."
-        case .needsDownload: "Types your words as you talk. Needs Apple's speech model for this language, a one-time download."
+        case .unsupported: "Shows your words as you talk. Needs macOS 26, and a language Apple's live recognizer supports."
+        case .needsDownload: "Shows your words as you talk. Needs Apple's speech model for this language, a one-time download."
         case .downloading(let p): "Downloading Apple's speech model… \(Int(p * 100))%"
         case .failed(let error): "The download didn't finish: \(error)"
         case .checking, .ready:
-            "Words appear as you talk, ums and all. When you let go, Murmur swaps them for the cleaned-up text."
+            "See your words in the floating bar as you talk (Apple's quick guess). When you let go, Whisper's cleaned-up text is typed as usual."
         }
     }
 
     var body: some View {
-        SettingRow(title: "Live typing", detail: detail) {
+        SettingRow(title: "Live preview", detail: detail) {
             HStack(spacing: 10) {
                 if state.live == .needsDownload || { if case .failed = state.live { return true }; return false }() {
                     Button("Download") { state.downloadLive() }
                 }
                 if case .downloading = state.live { ProgressView().controlSize(.small) }
                 Toggle("", isOn: Binding(
-                    get: { state.settings.liveTyping },
+                    get: { state.settings.livePreview },
                     set: { on in
-                        state.settings.liveTyping = on
+                        state.settings.livePreview = on
                         if on, state.live == .needsDownload { state.downloadLive() }
                     }))
-                    .labelsHidden().toggleStyle(.switch)
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
                     .disabled(state.live == .unsupported)
             }
         }
@@ -270,7 +253,7 @@ private struct DictationSection: View {
     var body: some View {
         SettingsCard(title: "Dictation") {
             ShortcutRow()
-            LiveTypingRow()
+            LivePreviewRow()
             SettingRow(title: "Language") {
                 Picker("", selection: $state.settings.language) {
                     ForEach(languages, id: \.0) { Text($0.1).tag($0.0) }
@@ -278,7 +261,7 @@ private struct DictationSection: View {
                         Text(state.settings.language).tag(state.settings.language)
                     }
                 }
-                .labelsHidden().frame(width: 220)
+                .labelsHidden()
             }
             SettingRow(title: "Speech model", detail: "Larger is more accurate but slower. Add others to the models folder.") {
                 Picker("", selection: $state.settings.whisperModel) {
@@ -287,10 +270,10 @@ private struct DictationSection: View {
                         Text(Self.describe(file) + size).tag(file)
                     }
                 }
-                .labelsHidden().frame(width: 220)
+                .labelsHidden()
             }
             SettingRow(title: "Sounds", detail: "A soft click when recording starts and text is typed.") {
-                Toggle("", isOn: $state.settings.playSounds).labelsHidden().toggleStyle(.switch)
+                Toggle("", isOn: $state.settings.playSounds).labelsHidden().toggleStyle(.switch).controlSize(.small)
             }
         }
     }
@@ -317,7 +300,7 @@ private struct CleanupSection: View {
                     Text("AI").tag("ai")
                     Text("Off").tag("off")
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 180)
+                .pickerStyle(.segmented).labelsHidden()
             }
             if state.settings.useAI {
                 if !state.ollamaRunning {
@@ -336,7 +319,7 @@ private struct CleanupSection: View {
                             Text("30 minutes").tag("30m")
                             Text("Always").tag("-1")
                         }
-                        .labelsHidden().frame(width: 140)
+                        .labelsHidden()
                     }
                 }
             }
@@ -367,7 +350,7 @@ private struct ModelPicker: View {
                 Text("\(selection) (not installed)").tag(selection)
             }
         }
-        .labelsHidden().frame(width: 240)
+        .labelsHidden()
     }
 }
 
@@ -405,7 +388,7 @@ private struct MeetingsSection: View {
         SettingsCard(title: "Meetings") {
             SettingRow(title: "Offer to take notes on calls",
                        detail: "When Zoom, Meet, Teams, FaceTime, Slack or similar starts using your mic, Murmur asks first. It never joins the call.") {
-                Toggle("", isOn: $state.settings.meetingDetection).labelsHidden().toggleStyle(.switch)
+                Toggle("", isOn: $state.settings.meetingDetection).labelsHidden().toggleStyle(.switch).controlSize(.small)
             }
             if state.ollamaRunning {
                 SettingRow(title: "Notes model", detail: "A 3–4B model writes much better summaries. It loads only after the call and is freed right after.") {
@@ -422,7 +405,7 @@ private struct MeetingsSection: View {
                 }
             }
             SettingRow(title: "Keep meeting audio", detail: "About 30 MB an hour, saved next to the notes.") {
-                Toggle("", isOn: $state.settings.keepMeetingAudio).labelsHidden().toggleStyle(.switch)
+                Toggle("", isOn: $state.settings.keepMeetingAudio).labelsHidden().toggleStyle(.switch).controlSize(.small)
             }
             SettingRow(title: "Meetings folder") {
                 Button("Show in Finder") { NSWorkspace.shared.open(MeetingStore.folder) }
@@ -433,14 +416,12 @@ private struct MeetingsSection: View {
 
 private struct PermissionsSection: View {
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 2)) { _ in
-            SettingsCard(title: "Permissions") {
-                PermissionRow(title: "Microphone", detail: "To hear you.", granted: Permissions.microphone, pane: "Privacy_Microphone")
-                PermissionRow(title: "Input Monitoring", detail: "To notice when you hold your shortcut.", granted: Permissions.inputMonitoring, pane: "Privacy_ListenEvent")
-                PermissionRow(title: "Accessibility", detail: "To type into other apps.", granted: Permissions.accessibility, pane: "Privacy_Accessibility")
-                PermissionRow(title: "System Audio Recording", detail: "To hear the other people on a call. macOS asks the first time you record a meeting.",
-                              granted: nil, pane: "Privacy_ScreenCapture")
-            }
+        SettingsCard(title: "Permissions") {
+            PermissionRow(title: "Microphone", detail: "To hear you.", granted: { Permissions.microphone }, pane: "Privacy_Microphone")
+            PermissionRow(title: "Input Monitoring", detail: "To notice when you hold your shortcut.", granted: { Permissions.inputMonitoring }, pane: "Privacy_ListenEvent")
+            PermissionRow(title: "Accessibility", detail: "To type into other apps.", granted: { Permissions.accessibility }, pane: "Privacy_Accessibility")
+            PermissionRow(title: "System Audio Recording", detail: "To hear the other people on a call. macOS asks the first time you record a meeting.",
+                          granted: { nil }, pane: "Privacy_ScreenCapture")
         }
     }
 }
@@ -448,20 +429,22 @@ private struct PermissionsSection: View {
 private struct PermissionRow: View {
     let title: String
     let detail: String
-    let granted: Bool?
+    let granted: () -> Bool?
     let pane: String
 
     var body: some View {
-        SettingRow(title: title, detail: detail) {
-            HStack(spacing: 10) {
-                switch granted {
-                case true?: Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+        TimelineView(.periodic(from: .now, by: 2)) { _ in
+            let granted = granted()
+            SettingRow(title: title, detail: detail) {
+                HStack(spacing: 10) {
+                    switch granted {
+                case true?: Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
                 case false?: Label("Off", systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange)
                 case nil: EmptyView()
                 }
-                if granted != true { Button("Open") { Permissions.open(pane) } }
+                    if granted != true { Button("Open") { Permissions.open(pane) } }
+                }
             }
-            .font(.system(size: 12))
         }
     }
 }
@@ -473,7 +456,7 @@ private struct GeneralSection: View {
         SettingsCard(title: "General") {
             SettingRow(title: "Open at login") {
                 Toggle("", isOn: Binding(get: { state.opensAtLogin }, set: { state.opensAtLogin = $0 }))
-                    .labelsHidden().toggleStyle(.switch)
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
             }
             SettingRow(title: "Keep recent recordings", detail: "Your last few dictations as audio, for checking accuracy.") {
                 Picker("", selection: $state.settings.keepRecordings) {
@@ -484,7 +467,7 @@ private struct GeneralSection: View {
                         Text("\(state.settings.keepRecordings)").tag(state.settings.keepRecordings)
                     }
                 }
-                .labelsHidden().frame(width: 100)
+                .labelsHidden()
             }
             SettingRow(title: "Settings file", detail: "Every option, including ones not shown here, as editable JSON.") {
                 HStack {

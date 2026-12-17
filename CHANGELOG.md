@@ -4,6 +4,22 @@ What changed in each Murmur release. The newest is at the top.
 Add a section for the new version before releasing: `scripts/release.sh` publishes that section as the
 release notes, and stops if it is missing.
 
+## 1.2.1 · 2026-12-17
+
+### Changed
+- **Live typing is now Live preview.** Typing Apple's rough words into your app and swapping them afterwards was
+  unreliable in terminals and editors. Now your words show in the floating bar while you talk, and only Whisper's
+  cleaned-up text is typed when you let go. Settings › Dictation › Live preview (off by default; if you had Live
+  typing on, turn this on again).
+- **Redesigned floating bar.** One dark surface that grows from the listening pill into a caption card, with
+  settled words in white and Apple's guess dimmed. Respects Reduce Motion and Reduce Transparency.
+- **Livelier level meter.** It now follows loudness the way you hear it, so normal speech moves the bars.
+- **Calmer, more Mac-like window.** Settings is laid out like System Settings, the app uses your Mac's accent
+  colour, and the home page is a plain History list with a one-line word count instead of stat cards.
+- **Meetings.** A native Record button, Copy plus a "…" menu instead of a row of icons, and specific note titles
+  instead of "Meeting Summary".
+- **Styles.** "All other apps" is a row in the apps list instead of a "Default" badge on a card.
+
 ## 1.2.0 · 2026-12-17
 
 The first release on GitHub.

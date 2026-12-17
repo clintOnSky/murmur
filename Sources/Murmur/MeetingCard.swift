@@ -42,7 +42,7 @@ private struct CardView: View {
                                 .font(.system(size: 12, weight: .medium))
                                 .padding(.horizontal, 10).padding(.vertical, 4)
                                 .foregroundStyle(action.primary ? .white : .primary)
-                                .background(Capsule().fill(action.primary ? Color.murmurIndigo : Color.primary.opacity(0.08)))
+                                .background(Capsule().fill(action.primary ? Color.accentColor : Color.primary.opacity(0.08)))
                         }
                         .buttonStyle(.plain)
                     }

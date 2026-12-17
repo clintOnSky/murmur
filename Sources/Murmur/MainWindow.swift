@@ -57,8 +57,7 @@ struct MainView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(nsColor: .textBackgroundColor))
         }
-        .tint(.murmurIndigo)
-    }
+            }
 }
 
 private struct Sidebar: View {
@@ -129,16 +128,15 @@ private struct StatusChip: View {
         HStack(alignment: .top, spacing: 8) {
             Circle()
                 .fill(state.status.hasPrefix("Ready") ? Color.green : Color.orange)
-                .frame(width: 7, height: 7)
-                .padding(.top, 4)
+                .frame(width: 6, height: 6)
+                .padding(.top, 4.5)
             Text(state.status)
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(10)
+        .padding(.horizontal, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
     }
 }
 

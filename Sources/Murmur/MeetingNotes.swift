@@ -50,8 +50,9 @@ enum MeetingNotes {
                 <transcript>
                 \(material)
                 </transcript>
-                Write the meeting notes in Markdown with exactly these parts:
-                # A short title for the meeting (at most 8 words)
+                Write the meeting notes in Markdown with exactly these parts. The first line is a title of at most 8 words
+                naming what was discussed, such as "# Onboarding redesign and launch date". Never a generic title like "Meeting Summary".
+                # Title
                 ## Summary
                 Two to four sentences.
                 ## Key points
@@ -93,7 +94,16 @@ enum MeetingNotes {
             title = String(first.dropFirst(2)).trimmingCharacters(in: CharacterSet(charactersIn: " *\"#"))
             lines.removeFirst()
         }
+        if isGeneric(title) { title = "" }
         return (title, lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Titles that say nothing about the meeting ("Meeting Summary"): small models write them often.
+    static func isGeneric(_ title: String) -> Bool {
+        let t = title.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        let words = Set(t.split(separator: " ").map(String.init))
+        let filler: Set<String> = ["meeting", "summary", "notes", "title", "call", "the", "of", "a", "and", "recap", "overview", "discussion"]
+        return t.isEmpty || words.isSubset(of: filler)
     }
 
     struct Failure: LocalizedError { let errorDescription: String? }

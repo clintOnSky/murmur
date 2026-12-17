@@ -15,6 +15,20 @@ if CommandLine.arguments.count > 2, CommandLine.arguments[1] == "--livetest" {
     exit(0)
 }
 
+if CommandLine.arguments.count > 2, CommandLine.arguments[1] == "--overlaydemo" {
+    NSApplication.shared.setActivationPolicy(.accessory)
+    SelfTest.live(Array(CommandLine.arguments.dropFirst(2)), overlay: OverlayController())
+    exit(0)
+}
+
+// Screenshots of every page of the window, light and dark, for design review.
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--snapshots" {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    SelfTest.snapshots(to: CommandLine.arguments[2])
+    exit(0)
+}
+
 // Downloads one known Whisper model into the models folder, as a fresh install would.
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--download" {
     guard let model = WhisperModels.model(CommandLine.arguments[2]) else { print("unknown model"); exit(1) }

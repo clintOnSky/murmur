@@ -33,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var targetApp: NSRunningApplication?
     private var busy = false
     /// Set while live typing a dictation.
-    private var live: LiveTyping?
+    private var live: LivePreview?
 
     // MARK: - Launch
 
@@ -98,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var readyLine: String { "Ready. Hold \(settings.shortcut.display) and talk." }
 
     private func settingsChanged(from old: Settings, to new: Settings) {
-        if new.language != old.language || new.liveTyping != old.liveTyping { state.refreshLive() }
+        if new.language != old.language || new.livePreview != old.livePreview { state.refreshLive() }
         if new.shortcut != old.shortcut {
             hotkey.shortcut = new.shortcut
             if statusLine.hasPrefix("Ready.") { statusLine = readyLine }
@@ -301,13 +301,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Get both models ready while you talk, so nothing loads after you let go.
         transcriber.warmUp()
         if settings.useAI { Cleanup.prepareModel(settings) }
-        live = settings.liveTyping && state.live == .ready ? LiveTyping.begin(settings: settings, recorder: recorder) : nil
         // While you talk, hand each finished stretch of speech to Whisper at a pause,
         // so only the last few seconds are left when you let go.
         chunkTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in self?.sendFinishedPiece() }
         if settings.playSounds { NSSound(named: "Tink")?.play() }
         setIcon(recording: true)
         overlay.show(.listening, levelSource: { [weak self] in self?.recorder.level ?? 0 })
+        if settings.livePreview, state.live == .ready {
+            live = LivePreview.begin(settings: settings, recorder: recorder) { [weak self] settled, guess in
+                self?.overlay.showLive(settled: settled, guess: guess)
+            }
+        }
     }
 
     private func sendFinishedPiece() {
@@ -321,17 +325,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard recorder.isRecording, let pressedAt, let session else { return }
         chunkTimer?.invalidate()
         let samples = recorder.stop()
+        live?.stop()
+        live = nil
         self.pressedAt = nil
         self.session = nil
         setIcon(recording: false)
         let held = Date().timeIntervalSince(pressedAt)
 
-        let live = self.live
-        self.live = nil
-
         if cancelled || held < settings.minimumHold {
             session.cancel()
-            live?.abandon()
             overlay.hide()
             return
         }
@@ -339,12 +341,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let speech = Transcriber.speechSeconds(samples)
         if Transcriber.isSilent(samples) || speech < Transcriber.minimumSpeech {
             session.cancel()
-            live?.finishTyping()
-            _ = live?.replace(with: "")
             overlay.show(.message("Didn't catch that"), hideAfter: 1.2)
             return
         }
-        live?.finishTyping()
 
         AudioRecorder.saveRecording(samples, keep: settings.keepRecordings)
         busy = true
@@ -362,8 +361,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             guard !raw.isEmpty, !Transcriber.isPhantom(raw, speech: speech) else {
                 self.busy = false
-                // Whisper heard nothing: keep live words for a real recording, drop them for a stray noise.
-                if !raw.isEmpty { _ = live?.replace(with: "") } else { _ = live?.replace(with: live?.typed ?? "") }
                 self.overlay.show(.message("Didn't catch that"), hideAfter: 1.2)
                 return
             }
@@ -372,16 +369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // Rules run again after AI, in case the model left a filler in.
                 let final = settings.useRules && usedAI ? RuleCleaner.clean(polished, style: style) : polished
                 let text = Cleanup.applyReplacements(final, settings.replacements)
-                if let live {
-                    self.overlay.hide()
-                    if live.replace(with: text) == .copied {
-                        self.overlay.show(.message("You typed or clicked while dictating, so the clean text is on your clipboard"), hideAfter: 3)
-                    } else if settings.playSounds {
-                        NSSound(named: "Pop")?.play()
-                    }
-                } else {
-                    self.deliver(text, to: app)
-                }
+                self.deliver(text, to: app)
                 let latency = Date().timeIntervalSince(releasedAt)
                 NSLog("Murmur: %.1fs of speech, typed %.2fs after release (cleanup: %@)", seconds, latency, usedAI ? "ai" : settings.cleanup)
                 self.history.add(HistoryEntry(app: app?.localizedName, raw: raw, text: text, seconds: seconds,

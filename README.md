@@ -21,7 +21,7 @@ Nothing is sent to the internet.
 
 ## Install
 
-Needs an Apple silicon Mac (M1 or later) with macOS 14 or later; live typing needs macOS 26.
+Needs an Apple silicon Mac (M1 or later) with macOS 14 or later; live preview needs macOS 26.
 
 1. Download `Murmur.dmg` from the repo's **Releases** page and drag **Murmur** into Applications.
 2. Open it. Murmur isn't notarized by Apple, so the first time macOS says it can't check it: open
@@ -77,13 +77,12 @@ in every app, so the app in front never sees it; Murmur warns if it would hide S
 switching or common ⌘ shortcuts. Speech shorter than 0.35 s, and Whisper's stock phrases from near
 silence ("What?", "Thank you"), are never typed.
 
-**Live typing** (macOS 26+): Settings → Dictation → Live typing. Words appear where you are typing
-while you talk, using Apple's on-device speech model (rough: ums, mis-hearings, no fixes). When you let
-go, Whisper and cleanup run as usual and Murmur swaps the live words for the clean text. The swap only
-happens if the cursor is still right after the live words; if you typed or clicked elsewhere while
-talking, the live words stay and the clean text goes to the clipboard instead. Murmur's own keystrokes
-are tagged so they never trigger or cancel the shortcut. Test the live part on a recording with
-`.build/release/Murmur --livetest clip.wav` (prints what would be typed and when; nothing is sent).
+**Live preview** (macOS 26+): Settings → Dictation → Live preview. While you talk, the floating bar
+grows into a small caption card showing what Apple's on-device speech model hears: settled words in
+white, its current guess dimmed, the last three lines visible. It is only a preview (rough: ums,
+mis-hearings); nothing is typed until you let go, and then Murmur types Whisper's cleaned-up text as
+usual. Off by default. Try it on a recording with `.build/release/Murmur --livetest clip.wav` (prints
+what the preview shows and when) or `--overlaydemo clip.wav` (shows it in the floating bar).
 
 **Murmur → Settings** covers the common options. Every option, including the ones below, is in
 `~/Library/Application Support/Murmur/settings.json` (Settings → Settings file → Edit…, then Reload).

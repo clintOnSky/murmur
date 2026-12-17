@@ -4,6 +4,15 @@ import Foundation
 /// One recorded call. Saved as ~/Library/Application Support/Murmur/Meetings/<id>/meeting.json,
 /// with the audio of each side next to it (you.m4a, them.m4a) when "Keep meeting audio" is on.
 struct Meeting: Codable, Identifiable, Hashable {
+    /// "WhatsApp call · 17 Dec 2026 at 17:21", until the notes model names it.
+    static func defaultTitle(app: String?, startedAt: Date) -> String {
+        let name = app.map { app -> String in
+            let lower = app.lowercased()
+            return lower.hasSuffix("call") || lower.hasSuffix("meeting") || lower.hasSuffix("meet") ? app : "\(app) call"
+        } ?? "Meeting"
+        return "\(name) · \(startedAt.formatted(date: .abbreviated, time: .shortened))"
+    }
+
     enum Status: String, Codable { case recording, transcribing, summarizing, done, failed }
 
     var id = UUID()
@@ -83,6 +92,9 @@ final class MeetingStore: ObservableObject {
         .map { (m: Meeting) -> Meeting in
             // A meeting left "in progress" means Murmur quit mid-call; keep what was transcribed.
             var m = m
+            // Older notes models titled every meeting "Meeting Summary"; show the app and time instead.
+            m.title = m.title.replacingOccurrences(of: " call call · ", with: " call · ")
+            if MeetingNotes.isGeneric(m.title) { m.title = Meeting.defaultTitle(app: m.app, startedAt: m.startedAt) }
             if m.status != .done && m.status != .failed {
                 m.status = m.segments.isEmpty ? .failed : .done
                 if m.endedAt == nil { m.endedAt = m.startedAt.addingTimeInterval(m.segments.last?.end ?? 0) }
@@ -258,8 +270,8 @@ final class MeetingRecorder: ObservableObject {
     func start(app: String?) throws {
         guard current == nil else { return }
         let settings = settings()
-        var meeting = Meeting(title: app.map { "\($0) call" } ?? "Meeting", app: app)
-        meeting.title = "\(meeting.title) · \(meeting.startedAt.formatted(date: .abbreviated, time: .shortened))"
+        var meeting = Meeting(title: "", app: app)
+        meeting.title = Meeting.defaultTitle(app: app, startedAt: meeting.startedAt)
         try? FileManager.default.createDirectory(at: meeting.folder, withIntermediateDirectories: true)
 
         let you = Channel(speaker: .you, saveTo: settings.keepMeetingAudio ? meeting.folder.appendingPathComponent("you.m4a") : nil)

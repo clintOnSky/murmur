@@ -151,7 +151,14 @@ final class AudioRecorder {
         let listener = _onBuffer
         lock.unlock()
         listener?(out)
-        level = min(1, rms * 12)
+        level = Self.meterLevel(rms)
+    }
+
+    /// Loudness for the level meter, on a decibel scale like hearing: −50 dB (room hush) is 0,
+    /// −14 dB (talking close to the mic) is 1.
+    static func meterLevel(_ rms: Float) -> Float {
+        guard rms > 0 else { return 0 }
+        return max(0, min(1, (20 * log10(rms) + 50) / 36))
     }
 }
 

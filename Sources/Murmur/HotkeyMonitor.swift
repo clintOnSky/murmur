@@ -179,7 +179,7 @@ final class HotkeyMonitor {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return false
         }
-        // Keys Murmur types itself (live typing, ⌘V) are never the user's.
+        // Keys Murmur sends itself (⌘V) are never the user's.
         guard !paused, !Typer.isOurs(event) else { return false }
         if shortcut.key != nil { return handleKeyShortcut(type, event) }
         handleModifierShortcut(type, event)
