@@ -4,17 +4,23 @@ import CoreAudio
 /// Notices when a call starts or ends by watching which apps use the microphone (Core Audio's
 /// process list, macOS 14+). For browsers, the window title says whether it's a call
 /// (e.g. "Meet - abc-defg-hij"), read through Accessibility, which Murmur already has for pasting.
+/// macOS only shows titles of windows on the desktop (Space) you're looking at, so a browser using
+/// the mic with no readable call title still counts as a call, named after the browser.
 /// Nothing is sent anywhere, and nothing joins the call.
 final class MeetingDetector {
     struct Call: Equatable {
         let app: String       // "Google Meet", "Zoom", ...
         let bundleID: String  // the app that holds the microphone
+        /// True when a browser holds the mic but no call site was seen in its window titles.
+        var guessed = false
     }
 
     /// Called on the main thread when a call starts (with the call) or ends (nil).
     var onChange: ((Call?) -> Void)?
     private(set) var current: Call?
     private var timer: Timer?
+    /// A guessed browser call waits one more check, so a readable title can name it first.
+    private var waitingGuess: Call?
     private let queue = DispatchQueue(label: "murmur.detector", qos: .utility)
 
     /// Desktop meeting apps, by bundle id prefix.
@@ -43,6 +49,7 @@ final class MeetingDetector {
         timer?.invalidate()
         timer = nil
         current = nil
+        waitingGuess = nil
     }
 
     private func check() {
@@ -50,11 +57,26 @@ final class MeetingDetector {
         queue.async { [weak self] in
             let call = Self.findCall(keeping: keeping)
             DispatchQueue.main.async {
-                guard let self, self.timer != nil, call != self.current else { return }
-                self.current = call
-                self.onChange?(call)
+                guard let self, self.timer != nil else { return }
+                let step = Self.decide(current: self.current, waiting: self.waitingGuess, found: call)
+                self.current = step.current
+                self.waitingGuess = step.waiting
+                if step.announce { self.onChange?(step.current) }
             }
         }
+    }
+
+    /// One check's outcome: the call now, a guess still waiting, and whether to tell the app (offer
+    /// notes, or say the call ended).
+    static func decide(current: Call?, waiting: Call?, found: Call?) -> (current: Call?, waiting: Call?, announce: Bool) {
+        if let found, found.guessed, current == nil, waiting != found {
+            return (nil, found, false)   // seen once: wait for the next check before offering
+        }
+        if let old = current, let new = found, old.bundleID == new.bundleID {
+            // Same call; a guessed name can become the real one without asking again.
+            return (old.guessed && !new.guessed ? new : old, nil, false)
+        }
+        return (found, nil, found != current)
     }
 
     /// The call in progress, if an app that makes calls is using the microphone right now.
@@ -68,16 +90,18 @@ final class MeetingDetector {
                   let bundle = readString(process, kAudioProcessPropertyBundleID), !bundle.isEmpty else { return nil }
             return bundle
         }
-        if let keeping, holders.contains(keeping.bundleID) { return keeping }
+        if let keeping, !keeping.guessed, holders.contains(keeping.bundleID) { return keeping }
+        var guess: Call?
         for bundle in holders {
             if let app = apps.first(where: { bundle.hasPrefix($0.prefix) }) {
                 return Call(app: app.name, bundleID: bundle)
             }
             if browsers.contains(where: { bundle.hasPrefix($0) }) {
                 if let name = browserCall(for: bundle) { return Call(app: name, bundleID: bundle) }
+                if guess == nil, let name = browserName(for: bundle) { guess = Call(app: name, bundleID: bundle, guessed: true) }
             }
         }
-        return nil
+        return guess
     }
 
     /// Looks at the browser's window titles for a call site.
@@ -90,18 +114,56 @@ final class MeetingDetector {
             return main.hasPrefix(id) || (bundle.hasPrefix("com.apple.WebKit") && id == "com.apple.Safari")
         }
         for app in candidates {
-            let element = AXUIElementCreateApplication(app.processIdentifier)
-            var windows: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &windows) == .success,
-                  let list = windows as? [AXUIElement] else { continue }
-            for window in list {
-                var title: CFTypeRef?
-                AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title)
-                let text = (title as? String ?? "").lowercased()
+            for title in windowTitles(app.processIdentifier) {
+                let text = title.lowercased()
                 if let call = webCalls.first(where: { text.contains($0.match) }) { return call.name }
             }
         }
         return nil
+    }
+
+    /// The browser's name as people know it, e.g. "Brave Browser" or "Safari"; nil when the mic is held
+    /// by something that isn't a browser window people use (e.g. a WebKit view in another app).
+    private static func browserName(for bundle: String) -> String? {
+        let main = bundle.hasPrefix("com.apple.WebKit") ? "com.apple.Safari" : bundle
+        let app = NSWorkspace.shared.runningApplications.first {
+            guard let id = $0.bundleIdentifier, $0.activationPolicy == .regular else { return false }
+            return main.hasPrefix(id)
+        }
+        return app?.localizedName
+    }
+
+    private static func windowTitles(_ pid: pid_t) -> [String] {
+        let element = AXUIElementCreateApplication(pid)
+        var windows: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &windows) == .success,
+              let list = windows as? [AXUIElement] else { return [] }
+        return list.map { window in
+            var title: CFTypeRef?
+            AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title)
+            return title as? String ?? ""
+        }
+    }
+
+    /// What the detector sees right now, for `Murmur --callcheck`.
+    static func report() -> String {
+        var lines = ["accessibility allowed: \(AXIsProcessTrusted())"]
+        let own = getpid()
+        for process in processObjects() {
+            guard let bundle = readString(process, kAudioProcessPropertyBundleID), !bundle.isEmpty,
+                  read(pid_t.self, process, kAudioProcessPropertyPID) != own else { continue }
+            let input = read(UInt32.self, process, kAudioProcessPropertyIsRunningInput) == 1
+            if input || browsers.contains(where: { bundle.hasPrefix($0) }) {
+                lines.append("audio process \(bundle): using mic = \(input)")
+            }
+        }
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            guard let id = app.bundleIdentifier, browsers.contains(where: { id.hasPrefix($0) }) else { continue }
+            lines.append("browser \(id) (pid \(app.processIdentifier)) window titles:")
+            for title in windowTitles(app.processIdentifier) { lines.append("   \"\(title)\"") }
+        }
+        lines.append("call found now: \(findCall().map { "\($0.app) via \($0.bundleID)" } ?? "none")")
+        return lines.joined(separator: "\n")
     }
 
     // MARK: - Core Audio

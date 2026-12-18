@@ -4,6 +4,26 @@ What changed in each Murmur release. The newest is at the top.
 Add a section for the new version before releasing: `scripts/release.sh` publishes that section as the
 release notes, and stops if it is missing.
 
+## 1.3.0 · 2026-12-18
+
+### Changed
+- **Notarized by Apple.** Murmur is now signed with a Developer ID certificate and checked by Apple, so it opens
+  on any Mac without "can't be checked" or Open Anyway. After updating, macOS asks once more for Microphone,
+  Accessibility and Input Monitoring, because the signature changed. If Murmur is already listed there but
+  doesn't work, turn it off and on again.
+
+### Fixed
+- **Meeting notes hear you during calls.** Call apps like WhatsApp hold the microphone in Apple's voice-processing
+  mode, and macOS could then give Murmur nothing but silence, so "You" was empty. Murmur now listens through a
+  small helper that uses the same mode, which also keeps the other person's voice from the speakers out of
+  your side. If the microphone still goes quiet, Murmur restarts it and warns you.
+- **Long calls keep recording you.** Your side no longer stops partway through a long meeting.
+- **Browser calls are noticed** even when the call's window is on another desktop.
+
+### Added
+- When a meeting ends, a "Meeting saved" card appears straight away, on the screen you're using, with Open and
+  Show files.
+
 ## 1.2.1 · 2026-12-17
 
 ### Changed

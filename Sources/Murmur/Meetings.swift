@@ -6,11 +6,14 @@ import Foundation
 struct Meeting: Codable, Identifiable, Hashable {
     /// "WhatsApp call · 17 Dec 2026 at 17:21", until the notes model names it.
     static func defaultTitle(app: String?, startedAt: Date) -> String {
-        let name = app.map { app -> String in
-            let lower = app.lowercased()
-            return lower.hasSuffix("call") || lower.hasSuffix("meeting") || lower.hasSuffix("meet") ? app : "\(app) call"
-        } ?? "Meeting"
-        return "\(name) · \(startedAt.formatted(date: .abbreviated, time: .shortened))"
+        "\(app.map(callName) ?? "Meeting") · \(startedAt.formatted(date: .abbreviated, time: .shortened))"
+    }
+
+    /// "Zoom" -> "Zoom call", but "WhatsApp call", "Google Meet" and "Slack huddle" stay as they are.
+    static func callName(_ app: String) -> String {
+        let lower = app.lowercased()
+        let done = ["call", "meeting", "meet", "huddle"].contains { lower.hasSuffix($0) }
+        return done ? app : "\(app) call"
     }
 
     enum Status: String, Codable { case recording, transcribing, summarizing, done, failed }
@@ -204,22 +207,192 @@ final class Channel {
 }
 
 /// Streams the microphone as 16 kHz mono, separately from dictation's recorder.
-private final class MicStream {
+/// Your microphone during a meeting, as 16 kHz mono.
+///
+/// While a call app (WhatsApp, FaceTime, Zoom...) holds the mic in Apple's voice-processing mode,
+/// macOS can give a plain recording nothing but silence. So by default the mic is read through
+/// MurmurMic, a small helper bundled with Murmur that opens it in voice-processing mode too (and so
+/// also drops the other person's voice coming out of the speakers). It has to be its own process:
+/// voice processing inside Murmur stops Murmur hearing the Mac's audio. If the helper is missing or
+/// fails, Murmur records the mic directly, as before.
+final class MicStream {
     var onSamples: (([Float]) -> Void)?
-    private let engine = AVAudioEngine()
+    /// Called once, on the main thread, when the mic has given nothing but exact silence for a while.
+    var onSilent: (() -> Void)?
+    /// Whether the voice-processing helper is the one recording.
+    private(set) var usingHelper = false
+    private(set) var wentSilent = false
+
+    private var engine: AVAudioEngine?
     private var converter: AVAudioConverter?
     private let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: AudioRecorder.sampleRate,
                                        channels: 1, interleaved: false)!
+    private var helper: Process?
+    private var helperInput: Pipe?
+    private var helperRestarts = 0
+    private var lastRestart = Date.distantPast
+    private var watchdog: Timer?
+    private var configObserver: NSObjectProtocol?
+    private var stopped = false
+    private var startedAt = Date()
+    private let lock = NSLock()
+    private var delivered = 0          // samples handed on so far
+    private var lastSamplesAt = Date()
+    private var silentRun = 0          // exact-zero samples in a row
 
-    func start() throws {
+    static var helperURL: URL? {
+        guard let url = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("MurmurMic"),
+              FileManager.default.isExecutableFile(atPath: url.path) else { return nil }
+        return url
+    }
+
+    func start(useHelper: Bool = true) throws {
+        stopped = false
+        startedAt = Date()
+        lastSamplesAt = startedAt
+        helperRestarts = 0
+        if !(useHelper && startHelper()) { try startDirect() }
+        // The microphone can stop mid-call (another app changes its settings, a headset is plugged in...).
+        // If nothing arrives for a few seconds, start it again.
+        watchdog = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.checkFlowing() }
+    }
+
+    func stop() {
+        stopped = true
+        watchdog?.invalidate()
+        watchdog = nil
+        stopHelper()
+        stopDirect()
+    }
+
+    private func stopHelper() {
+        if let helper {
+            try? helperInput?.fileHandleForWriting.close()   // the helper quits when its input closes
+            if helper.isRunning {
+                helper.terminate()
+                let pid = helper.processIdentifier
+                DispatchQueue.global().asyncAfter(deadline: .now() + 1) {   // a hung helper ignores SIGTERM
+                    if helper.isRunning { kill(pid, SIGKILL) }
+                }
+            }
+        }
+        helper = nil
+        helperInput = nil
+    }
+
+    private func stopDirect() {
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+        configObserver = nil
+        if let engine {
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+        }
+        engine = nil
+    }
+
+    private func checkFlowing() {
+        guard !stopped else { return }
+        lock.lock(); let quiet = Date().timeIntervalSince(lastSamplesAt); lock.unlock()
+        guard quiet > 4 else { return }
+        NSLog("Murmur: no microphone audio for %.0f s; restarting it", quiet)
+        lock.lock(); lastSamplesAt = Date(); lock.unlock()   // give the restart time to begin
+        restart()
+    }
+
+    /// Starts the microphone again: the helper (a few times), then the direct way.
+    private func restart() {
+        guard !stopped else { return }
+        stopHelper()
+        stopDirect()
+        if Date().timeIntervalSince(lastRestart) > 60 { helperRestarts = 0 }   // count only restarts close together
+        lastRestart = Date()
+        helperRestarts += 1
+        if helperRestarts <= 5, startHelper() { return }
+        usingHelper = false
+        do { try startDirect() } catch { NSLog("Murmur: microphone restart failed: %@", error.localizedDescription) }
+    }
+
+    /// Hands samples on, first padding with silence for any startup delay so "You" stays in step with
+    /// "Them", and watches for a mic that gives exact zeros.
+    private func deliver(_ samples: [Float]) {
+        guard !samples.isEmpty else { return }
+        lock.lock()
+        var out = samples
+        lastSamplesAt = Date()
+        // Fill a startup delay or a gap (a restart) with silence, keeping "You" in step with "Them".
+        let due = Int(Date().timeIntervalSince(startedAt) * target.sampleRate) - samples.count
+        if due - delivered > (delivered == 0 ? 0 : Int(target.sampleRate)) {
+            out = [Float](repeating: 0, count: due - delivered) + samples
+        }
+        delivered += out.count
+        var silentNow = false
+        if samples.contains(where: { $0 != 0 }) { silentRun = 0 } else {
+            silentRun += samples.count
+            if !wentSilent, silentRun >= Int(target.sampleRate * 12) { wentSilent = true; silentNow = true }
+        }
+        lock.unlock()
+        onSamples?(out)
+        if silentNow { DispatchQueue.main.async { self.onSilent?() } }
+    }
+
+    private func startHelper() -> Bool {
+        guard let url = Self.helperURL else { return false }
+        let process = Process()
+        process.executableURL = url
+        let input = Pipe(), output = Pipe(), errors = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = errors
+
+        var leftover = Data()
+        output.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard let self, !data.isEmpty else { handle.readabilityHandler = nil; return }
+            leftover.append(data)
+            let whole = leftover.count / 4 * 4
+            guard whole > 0 else { return }
+            let samples = leftover.prefix(whole).withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+            leftover.removeFirst(whole)
+            self.deliver(samples)
+        }
+        errors.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            guard !data.isEmpty else { handle.readabilityHandler = nil; return }
+            if let text = String(data: data, encoding: .utf8) {
+                NSLog("Murmur mic helper: %@", text.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
+        process.terminationHandler = { [weak self] p in
+            DispatchQueue.main.async {
+                guard let self, !self.stopped, self.helper === p else { return }
+                NSLog("Murmur: mic helper exited (%d); starting the mic again", p.terminationStatus)
+                self.helper = nil
+                self.helperInput = nil
+                self.restart()
+            }
+        }
+        do { try process.run() } catch {
+            NSLog("Murmur: couldn't start the mic helper: %@", error.localizedDescription)
+            return false
+        }
+        helper = process
+        helperInput = input
+        usingHelper = true
+        return true
+    }
+
+    private func startDirect() throws {
+        let engine = AVAudioEngine()
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0 else { throw NSError(domain: "Murmur", code: 1, userInfo: [NSLocalizedDescriptionKey: "No microphone found"]) }
-        converter = AVAudioConverter(from: format, to: target)
+        let converter = AVAudioConverter(from: format, to: target)
+        self.converter = converter
+        let target = self.target
         input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
-            guard let self, let converter = self.converter else { return }
-            let capacity = AVAudioFrameCount(Double(buffer.frameLength) * self.target.sampleRate / format.sampleRate) + 32
-            guard let out = AVAudioPCMBuffer(pcmFormat: self.target, frameCapacity: capacity) else { return }
+            guard let self, let converter else { return }
+            let capacity = AVAudioFrameCount(Double(buffer.frameLength) * target.sampleRate / format.sampleRate) + 32
+            guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
             var fed = false
             var error: NSError?
             converter.convert(to: out, error: &error) { _, status in
@@ -227,15 +400,21 @@ private final class MicStream {
                 fed = true; status.pointee = .haveData; return buffer
             }
             guard error == nil, let data = out.floatChannelData?[0], out.frameLength > 0 else { return }
-            self.onSamples?(Array(UnsafeBufferPointer(start: data, count: Int(out.frameLength))))
+            self.deliver(Array(UnsafeBufferPointer(start: data, count: Int(out.frameLength))))
         }
         engine.prepare()
         try engine.start()
-    }
-
-    func stop() {
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        self.engine = engine
+        usingHelper = false
+        // macOS stops the engine when the mic's settings change; the watchdog then restarts it,
+        // but restarting at once loses less.
+        configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
+                                                                queue: .main) { [weak self] _ in
+            guard let self, !self.stopped else { return }
+            NSLog("Murmur: microphone settings changed; restarting it")
+            self.stopDirect()
+            do { try self.startDirect() } catch { NSLog("Murmur: microphone restart failed: %@", error.localizedDescription) }
+        }
     }
 }
 
@@ -246,6 +425,9 @@ final class MeetingRecorder: ObservableObject {
     @Published private(set) var startedAt: Date?
     /// True when the Mac's audio couldn't be recorded (only your side is transcribed).
     @Published private(set) var micOnly = false
+    /// Called on the main thread if your microphone gives only silence during a meeting.
+    var onMicSilent: (() -> Void)?
+    private var micWentSilent = false
 
     private let store: MeetingStore
     private let transcriber: Transcriber
@@ -279,6 +461,12 @@ final class MeetingRecorder: ObservableObject {
 
         let mic = MicStream()
         mic.onSamples = { you.append($0) }
+        micWentSilent = false
+        mic.onSilent = { [weak self] in
+            guard let self, self.isRecording, !self.stopping else { return }
+            self.micWentSilent = true
+            self.onMicSilent?()
+        }
         try mic.start()
         self.mic = mic
 
@@ -350,6 +538,8 @@ final class MeetingRecorder: ObservableObject {
                 m.status = .failed
                 m.problem = self.micOnly ? "Nothing was heard. Murmur couldn't record the Mac's audio, so only your microphone was used."
                                          : "Nothing was heard during this recording."
+            } else if self.micWentSilent, !m.segments.contains(where: { $0.speaker == .you }) {
+                m.problem = "Your microphone gave only silence, so only the other side was recorded. Another app may have been holding the microphone."
             }
         }
         current = nil

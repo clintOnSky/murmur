@@ -162,11 +162,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func callChanged(_ call: MeetingDetector.Call?) {
         if let call {
             guard !meetingRecorder.isRecording else { return }
-            card.show(symbol: "person.2.wave.2", title: "Take notes for this \(call.app) call?",
+            card.show(symbol: "person.2.wave.2", title: "Take notes for this \(Meeting.callName(call.app))?",
                       detail: "Murmur transcribes on this Mac. Let people know you're taking notes.",
                       actions: [.init(title: "Not now", primary: false, run: {}),
                                 .init(title: "Take notes", primary: true, run: { [weak self] in self?.startMeeting(app: call.app) })],
                       seconds: 20)
+            if settings.playSounds { NSSound(named: "Purr")?.play() }
         } else if meetingRecorder.isRecording, autoStarted {
             card.show(symbol: "phone.down", title: "Call ended?", detail: "Notes stop recording in a few seconds.",
                       actions: [.init(title: "Keep recording", primary: false, run: { [weak self] in self?.autoStarted = false }),
@@ -190,6 +191,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         autoStarted = app != nil
         state.selectedMeeting = meetingRecorder.current
+        meetingRecorder.onMicSilent = { [weak self] in
+            self?.card.show(symbol: "mic.slash", title: "Your microphone is silent",
+                            detail: "Murmur hears the other side but nothing from your mic. Check that the call isn't muted and that the right microphone is selected in System Settings › Sound.",
+                            actions: [.init(title: "OK", primary: true, run: {})], seconds: 12)
+        }
         if meetingRecorder.micOnly {
             card.show(symbol: "speaker.slash", title: "Recording your mic only",
                       detail: "Murmur can't hear the Mac's audio. Allow System Audio Recording in Settings › Permissions.",
@@ -207,12 +213,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         meetingClock = nil
         card.hide()
         if settings.playSounds { NSSound(named: "Pop")?.play() }
+        let stoppedID = meetingRecorder.current
         meetingRecorder.stop { [weak self] id in
             guard let self else { return }
             self.updateMeetingClock()
             if self.meetings.meeting(id)?.status != .failed { self.writeNotes(for: id) }
+            else { self.meetingCard(id, symbol: "exclamationmark.triangle", title: "Nothing to transcribe") }
         }
         updateMeetingClock()
+        // One click to the meeting straight away; it fills in as the transcript and notes finish.
+        if let stoppedID {
+            meetingCard(stoppedID, symbol: "checkmark.circle", title: "Meeting saved",
+                        detail: "Finishing the transcript. Open it to watch the notes come in.")
+        }
+    }
+
+    /// A card for a meeting with Open (the meeting in Murmur) and Show files (its folder).
+    private func meetingCard(_ id: UUID, symbol: String, title: String, detail: String? = nil) {
+        guard let meeting = meetings.meeting(id) else { return }
+        var actions: [CardModel.Action] = []
+        let hasAudio = ["you.m4a", "them.m4a"].contains {
+            FileManager.default.fileExists(atPath: meeting.folder.appendingPathComponent($0).path)
+        }
+        if hasAudio {
+            actions.append(.init(title: "Show files", primary: false, run: {
+                NSWorkspace.shared.activateFileViewerSelecting([meeting.folder])
+            }))
+        }
+        actions.append(.init(title: "Open", primary: true, run: { [weak self] in self?.openMeeting(id) }))
+        card.show(symbol: symbol, title: title, detail: detail ?? meeting.title, actions: actions, seconds: 25)
+    }
+
+    private func openMeeting(_ id: UUID) {
+        state.selectedMeeting = id
+        window.show(.meetings)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     private func updateMeetingClock() {
@@ -266,13 +301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func notesReady(_ id: UUID, title: String) {
-        let name = meetings.meeting(id)?.title ?? "Meeting"
-        card.show(symbol: "doc.text", title: title, detail: name,
-                  actions: [.init(title: "Open", primary: true, run: { [weak self] in
-                      self?.state.selectedMeeting = id
-                      self?.window.show(.meetings)
-                  })],
-                  seconds: 12)
+        meetingCard(id, symbol: "doc.text", title: title)
     }
 
     // MARK: - Dictation

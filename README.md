@@ -28,9 +28,10 @@ Murmur is free and open source under the [GPL-3.0](LICENSE). Get the latest inst
 Needs an Apple silicon Mac (M1 or later) with macOS 14 or later; live preview needs macOS 26.
 
 1. Download `Murmur.dmg` from the repo's **Releases** page and drag **Murmur** into Applications.
-2. Open it. Murmur isn't notarized by Apple, so the first time macOS says it can't check it: open
-   **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to Murmur.
-   (A new version may ask once more; your permissions stay.)
+2. Open it. From 1.3.0 Murmur is notarized by Apple, so it opens like any other app; macOS may ask once whether
+   to open an app downloaded from the internet. (Older versions weren't: they needed **Open Anyway** in
+   System Settings → Privacy & Security.) Updating from 1.2.1 or older, macOS asks once more for Murmur's
+   permissions, because it's signed with a new certificate.
 3. Its icon (three bars and a cursor) appears in the menu bar. The first time, it downloads the
    speech model (574 MB) and readies it, which can take a few minutes; the window's status line shows
    the progress. **Open Murmur…** in the menu (or opening the app again) shows the window.
@@ -169,16 +170,21 @@ people using Murmur), commit and push. The changelog section becomes the release
 it is missing. Then choose where the installer comes from:
 
 - **This Mac:** `./build.sh`, try the app, then `scripts/release.sh local`. This uploads `dist/Murmur.dmg`
-  and uses no GitHub build time. It stops if the installer wasn't built from the code on `main` or isn't
-  signed with the Murmur Signing certificate.
-- **GitHub:** `scripts/release.sh github`. GitHub builds the installer and publishes it (Actions → Release).
+  and uses no GitHub build time. It stops if the installer wasn't built from the code on `main`, isn't
+  signed with the Developer ID certificate, or isn't notarized.
+- **GitHub:** `scripts/release.sh github` is off until GitHub can notarize too.
 
 Both add the version tag. Pushing code or tags never starts a build.
 
 ### Signing certificate
-Builds are signed with the **Murmur Signing** certificate, so macOS keeps Murmur's permissions across
-updates, for you and for everyone you share it with. On this Mac it's in the login keychain; GitHub uses the
-`MURMUR_SIGNING_P12` and `MURMUR_SIGNING_PASSWORD` secrets. A backup is in
+Releases are signed with the maintainer's **Developer ID Application** certificate, and `./build.sh` has Apple
+notarize the app and the installer (a few minutes; `--no-notarize` skips it for a quick local build). That needs
+the notary login saved once: `xcrun notarytool store-credentials reach-notary --apple-id <Apple ID> --team-id
+<Team ID>`, with an app-specific password from account.apple.com. macOS ties Murmur's permissions to the
+certificate, so every update must use the same one.
+
+Without a Developer ID certificate, builds are signed with the **Murmur Signing** certificate instead. On this
+Mac it's in the login keychain; GitHub uses the `MURMUR_SIGNING_P12` and `MURMUR_SIGNING_PASSWORD` secrets. A backup is in
 `~/Documents/Signing Certificates/Murmur Signing.p12` (its password is in Keychain Access under
 "Murmur Signing p12 password"). Keep it: a build signed with any other certificate makes everyone allow
 Murmur again. Without it, `./build.sh` still works but signs ad hoc, and that build loses its permissions on

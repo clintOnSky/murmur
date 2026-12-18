@@ -1,11 +1,20 @@
 #!/bin/zsh
 # Builds build/Murmur.app and dist/Murmur.dmg, then installs the app to /Applications.
-#   ./build.sh               build and install (quits a running Murmur)
-#   ./build.sh --no-install  build only (what GitHub's release build does)
+#   ./build.sh                build, notarize and install (quits a running Murmur)
+#   ./build.sh --no-install   build only (what GitHub's release build does)
+#   ./build.sh --no-notarize  skip Apple's check: quicker, for trying a change on this Mac only
 set -euo pipefail
 cd "$(dirname "$0")"
-INSTALL=1
-[[ "${1:-}" == --no-install || -n "${CI:-}" ]] && INSTALL=0
+INSTALL=1 NOTARIZE=1
+[[ -n "${CI:-}" ]] && INSTALL=0
+for a in "$@"; do
+  case "$a" in
+    --no-install) INSTALL=0 ;;
+    --no-notarize) NOTARIZE=0 ;;
+    *) echo "Unknown option: $a" >&2; exit 1 ;;
+  esac
+done
+NOTARY_PROFILE="${MURMUR_NOTARY_PROFILE:-reach-notary}" # the Apple notary login, saved once with xcrun notarytool store-credentials
 
 VERSION="$(<VERSION)"
 APP_ID="local.murmur.dictation" # changing it makes macOS forget Murmur's permissions
@@ -17,6 +26,7 @@ APP=build/Murmur.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/arm64-apple-macosx/release/Murmur "$APP/Contents/MacOS/Murmur"
+cp .build/arm64-apple-macosx/release/MurmurMic "$APP/Contents/MacOS/MurmurMic"   # meeting microphone helper
 
 # App icon and menu bar glyph, drawn by Icon/render.swift.
 [[ -f Icon/out/icon-1024.png ]] || swift Icon/render.swift Icon/out
@@ -53,11 +63,16 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 
-# Sign with the permanent "Murmur Signing" certificate. macOS ties Microphone, Accessibility and Input
-# Monitoring permission to it, so people who update Murmur keep their permissions. An ad-hoc ("-")
-# signature is new on every build, which makes macOS forget them. On GitHub the certificate comes from the
-# MURMUR_SIGNING_P12 (base64) and MURMUR_SIGNING_PASSWORD secrets; on this Mac it is in the login keychain.
+# Signing. macOS ties Microphone, Accessibility and Input Monitoring permission to the certificate, so people
+# who update Murmur keep their permissions. An ad-hoc ("-") signature is new on every build, which makes macOS
+# forget them.
+#  - Developer ID (the maintainer's Apple Developer certificate), when it's in the keychain: Apple then checks
+#    ("notarizes") the installer, so Murmur opens on any Mac without a warning.
+#  - Otherwise the "Murmur Signing" certificate. On GitHub it comes from the MURMUR_SIGNING_P12 (base64) and
+#    MURMUR_SIGNING_PASSWORD secrets; on this Mac it is in the login keychain.
 IDENTITY="Murmur Signing"
+DEV_ID="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)"
+[[ -n "$DEV_ID" && -z "${MURMUR_SIGNING_P12:-}" ]] && IDENTITY="$DEV_ID"
 WORK="$(mktemp -d)"
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -88,8 +103,56 @@ else
   echo "its permissions again after every rebuild, and it can't be released."
   SIGN_ARGS=(--sign -)
 fi
+if [[ "$IDENTITY" == "Developer ID"* ]]; then
+  # Notarizing needs the hardened runtime and a secure timestamp.
+  SIGN_ARGS+=(--options runtime --timestamp --entitlements Murmur.entitlements)
+else
+  NOTARIZE=0
+fi
+codesign --force "${SIGN_ARGS[@]}" "$APP/Contents/MacOS/MurmurMic"   # the helper first, then the app around it
 codesign --force "${SIGN_ARGS[@]}" "$APP"
 codesign --verify --strict "$APP"
+
+# Apple's check. It takes a few minutes (much longer the first time); the "ticket" it gives is stapled to the
+# app and the installer, so macOS can open them even offline. Apple's servers sometimes answer with an error
+# page when busy, so sending is tried 3 times and waiting keeps asking, for up to 6 hours.
+json() { /usr/bin/plutil -extract "$1" raw -o - - 2>/dev/null; }
+notarize() {
+  echo "Sending $(basename "$1") to Apple to be notarized…"
+  local out id="" verdict="" n
+  for n in 1 2 3; do
+    out="$(xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --output-format json 2>"$WORK/notary.err")" &&
+      id="$(json id <<< "$out")" && [[ -n "$id" ]] && break
+    id=""; echo "Couldn't send it (try $n of 3): $(tail -1 "$WORK/notary.err")" >&2; sleep 30
+  done
+  [[ -n "$id" ]] || { echo "Notarizing failed: Apple's server didn't take it. Try again later." >&2; exit 1; }
+  echo "  id: $id"
+  for n in $(seq 1 720); do
+    verdict="$(xcrun notarytool info "$id" --keychain-profile "$NOTARY_PROFILE" --output-format json 2>/dev/null | json status)" || verdict=""
+    case "$verdict" in
+      Accepted) echo "  status: Accepted"; return 0 ;;
+      Invalid|Rejected)
+        echo "  status: $verdict" >&2
+        xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" >&2 || true
+        echo "Apple didn't accept it (details above)." >&2; exit 1 ;;
+    esac
+    (( n % 10 == 0 )) && echo "  still waiting for Apple (${verdict:-no answer}), $((n / 2)) min"
+    sleep 30
+  done
+  echo "Apple hadn't answered after 6 hours. Check later with: xcrun notarytool info $id --keychain-profile $NOTARY_PROFILE" >&2
+  exit 1
+}
+if (( NOTARIZE )); then
+  if ! xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
+    echo "Can't notarize: no '$NOTARY_PROFILE' login saved. Run once:" >&2
+    echo "  xcrun notarytool store-credentials $NOTARY_PROFILE --apple-id <your Apple ID> --team-id <your Team ID>" >&2
+    echo "or build with --no-notarize to skip it." >&2
+    exit 1
+  fi
+  ditto -c -k --keepParent "$APP" "$WORK/Murmur.zip"
+  notarize "$WORK/Murmur.zip"
+  xcrun stapler staple -q "$APP"
+fi
 
 # Installer: the app and a link to Applications.
 mkdir -p "$WORK/dmg" dist
@@ -97,7 +160,14 @@ cp -R "$APP" "$WORK/dmg/"
 ln -s /Applications "$WORK/dmg/Applications"
 rm -f dist/Murmur.dmg
 hdiutil create -quiet -volname Murmur -srcfolder "$WORK/dmg" -fs APFS -format UDZO dist/Murmur.dmg
-echo "Built dist/Murmur.dmg ($(du -h dist/Murmur.dmg | cut -f1 | xargs)), signed with: ${SIGN_ARGS[2]}"
+if [[ "$IDENTITY" == "Developer ID"* ]]; then
+  codesign --force --sign "$IDENTITY" --timestamp dist/Murmur.dmg
+fi
+if (( NOTARIZE )); then
+  notarize dist/Murmur.dmg
+  xcrun stapler staple -q dist/Murmur.dmg
+fi
+echo "Built dist/Murmur.dmg ($(du -h dist/Murmur.dmg | cut -f1 | xargs)), signed with: ${SIGN_ARGS[2]}$( (( NOTARIZE )) && echo ', notarized')"
 
 if (( INSTALL )); then
   pkill -x Murmur 2>/dev/null || true

@@ -280,3 +280,96 @@ enum SelfTest {
         return Array(UnsafeBufferPointer(start: output.floatChannelData![0], count: Int(output.frameLength)))
     }
 }
+
+// MARK: - Meeting microphone check
+
+extension SelfTest {
+    /// Records the mic and the Mac's audio the way a meeting does, plays a spoken line through the
+    /// speakers, and writes how loud each side was, second by second, to `path`. Saves no audio.
+    /// Call detection's decisions over a few made-up sequences of checks (3 s apart).
+    static func detectorCheck() -> Bool {
+        typealias C = MeetingDetector.Call
+        let brave = C(app: "Brave Browser", bundleID: "com.brave.Browser.helper", guessed: true)
+        let meet = C(app: "Google Meet", bundleID: "com.brave.Browser.helper")
+        let zoom = C(app: "Zoom", bundleID: "us.zoom.xos")
+        func run(_ checks: [C?]) -> [String] {
+            var current: C?, waiting: C?, said: [String] = []
+            for found in checks {
+                let step = MeetingDetector.decide(current: current, waiting: waiting, found: found)
+                current = step.current; waiting = step.waiting
+                if step.announce { said.append(step.current?.app ?? "ended") }
+            }
+            return said
+        }
+        let cases: [(String, [C?], [String])] = [
+            ("browser on mic, title unreadable: offered once, after a second check", [brave, brave, brave, brave, nil], ["Brave Browser", "ended"]),
+            ("browser on mic for one check only: nothing", [brave, nil, nil], []),
+            ("Meet title readable straight away", [meet, meet, nil], ["Google Meet", "ended"]),
+            ("title becomes readable during the wait: offered as Google Meet", [brave, meet, meet], ["Google Meet"]),
+            ("guess offered, title read later: no second offer", [brave, brave, meet, brave, nil], ["Brave Browser", "ended"]),
+            ("Zoom app: offered at once", [zoom, zoom, nil], ["Zoom", "ended"]),
+        ]
+        var ok = true
+        for (name, checks, expected) in cases {
+            let got = run(checks)
+            print((got == expected ? "ok   " : "FAIL ") + name + (got == expected ? "" : "  got \(got), expected \(expected)"))
+            ok = ok && got == expected
+        }
+        return ok
+    }
+
+    static func micCheck(to path: String) {
+        var lines: [String] = []
+        func note(_ s: String) { lines.append(s); try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8) }
+
+        func deviceName(_ selector: AudioObjectPropertySelector) -> String {
+            var id = AudioObjectID(kAudioObjectUnknown)
+            var size = UInt32(MemoryLayout<AudioObjectID>.size)
+            var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &id)
+            var name: Unmanaged<CFString>?
+            size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            address.mSelector = kAudioObjectPropertyName
+            AudioObjectGetPropertyData(id, &address, 0, nil, &size, &name)
+            return (name?.takeRetainedValue() as String?) ?? "unknown"
+        }
+        note("input: \(deviceName(kAudioHardwarePropertyDefaultInputDevice))")
+        note("output: \(deviceName(kAudioHardwarePropertyDefaultOutputDevice))")
+        note("mic permission: \(AVCaptureDevice.authorizationStatus(for: .audio).rawValue) (3 = allowed)")
+
+        let lock = NSLock()
+        var mic: [Float] = [], sys: [Float] = []
+        let micStream = MicStream()
+        micStream.onSamples = { s in lock.lock(); mic += s; lock.unlock() }
+        do { try micStream.start() } catch { note("mic failed: \(error.localizedDescription)") }
+        note("mic path: \(micStream.usingHelper ? "voice-processing helper" : "direct")")
+
+        var tap: AnyObject?
+        func level(_ s: [Float]) -> String {
+            guard !s.isEmpty else { return "  no audio          " }
+            let rms = sqrt(s.reduce(0) { $0 + $1 * $1 } / Float(s.count))
+            let zeros = s.filter { $0 == 0 }.count * 100 / s.count
+            return String(format: "%9.5f (%3d%% zero)", rms, zeros)
+        }
+        func say(_ text: String) {
+            let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/say"); p.arguments = [text]; try? p.run()
+        }
+        note("sec   mic rms   mac rms   (mic only for 4 s, then with the Mac-audio tap like a meeting)")
+        let seconds = Int(ProcessInfo.processInfo.environment["MURMUR_MICCHECK_SECONDS"] ?? "") ?? 14
+        for second in 0..<seconds {
+            if second == 4, #available(macOS 14.2, *) {
+                let t = SystemAudioTap()
+                t.onSamples = { s in lock.lock(); sys += s; lock.unlock() }
+                do { try t.start(); tap = t } catch { note("tap failed: \(error.localizedDescription)") }
+            }
+            if second == 1 || second == 6 { say("Testing the meeting microphone, one two three.") }
+            RunLoop.main.run(until: Date().addingTimeInterval(1))
+            lock.lock(); let m = mic, s = sys; mic = []; sys = []; lock.unlock()
+            note(String(format: "%3d  ", second) + level(m) + " " + level(s))
+        }
+        note("still helper at the end: \(micStream.usingHelper), went silent: \(micStream.wentSilent)")
+        micStream.stop()
+        if #available(macOS 14.2, *) { (tap as? SystemAudioTap)?.stop() }
+        note("done")
+    }
+}

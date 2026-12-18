@@ -24,5 +24,7 @@ let package = Package(
                 .linkedFramework("Accelerate"), .linkedFramework("Metal"), .linkedFramework("Foundation"),
             ]
         ),
+        // The meeting microphone helper (see Sources/MurmurMic/main.swift), bundled next to Murmur.
+        .executableTarget(name: "MurmurMic", path: "Sources/MurmurMic"),
     ]
 )

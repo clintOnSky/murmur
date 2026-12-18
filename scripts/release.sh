@@ -1,7 +1,7 @@
 #!/bin/bash
 # Publishes the version in VERSION to GitHub Releases.
 #   scripts/release.sh local    uploads dist/Murmur.dmg, built on this Mac with ./build.sh (no GitHub build time)
-#   scripts/release.sh github   has GitHub build the installer and publish it
+#   scripts/release.sh github   has GitHub build the installer and publish it (off for now: GitHub can't notarize yet)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 stop() { echo "Not released: $*" >&2; exit 1; }
@@ -22,6 +22,7 @@ FOUND="$(git ls-remote origin "refs/tags/$TAG")"
 scripts/release-notes.sh "$VERSION" >/dev/null || stop "add a '## $VERSION' section to CHANGELOG.md, then commit and push it."
 
 if [ "$MODE" = github ]; then
+  stop "GitHub's build isn't notarized by Apple yet, so other Macs would block it. Use 'scripts/release.sh local'."
   gh workflow run release.yml --ref main
   echo "GitHub is building $TAG. Check it with 'gh run list --workflow release.yml'."
   exit 0
@@ -37,9 +38,11 @@ cp dist/Murmur.dmg "$WORK/Murmur.dmg"
 mkdir "$MOUNT"
 hdiutil attach "$WORK/Murmur.dmg" -quiet -nobrowse -readonly -mountpoint "$MOUNT" || stop "dist/Murmur.dmg won't open. Run ./build.sh."
 codesign --verify --strict "$MOUNT/Murmur.app" || stop "the app's signature is broken. Run ./build.sh."
-# Signed with anything else, everyone who updates would have to allow Murmur again.
-[[ "$(codesign -dvv "$MOUNT/Murmur.app" 2>&1)" == *"Authority=Murmur Signing"* ]] ||
-  stop "dist/Murmur.dmg isn't signed with the 'Murmur Signing' certificate. Run ./build.sh on the Mac that has it."
+# Signed with anything else, everyone who updates would have to allow Murmur again; not notarized, other Macs block it.
+[[ "$(codesign -dvv "$MOUNT/Murmur.app" 2>&1)" == *"Authority=Developer ID Application: "* ]] ||
+  stop "dist/Murmur.dmg isn't signed with the Developer ID certificate. Run ./build.sh on the Mac that has it."
+xcrun stapler validate -q "$MOUNT/Murmur.app" && xcrun stapler validate -q "$WORK/Murmur.dmg" ||
+  stop "dist/Murmur.dmg isn't notarized. Run ./build.sh without --no-notarize."
 info() { plutil -extract "$1" raw -o - "$MOUNT/Murmur.app/Contents/Info.plist" 2>/dev/null || true; }
 BUILT="$(info CFBundleShortVersionString)"
 [ "$BUILT" = "$VERSION" ] || stop "dist/Murmur.dmg is version ${BUILT:-unknown}, not $VERSION. Run ./build.sh."

@@ -29,6 +29,20 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--snapshots" {
     exit(0)
 }
 
+// Checks that a meeting hears your microphone (and the Mac's audio) together.
+if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--detectortest" {
+    exit(SelfTest.detectorCheck() ? 0 : 1)
+}
+// Shows what call detection sees (apps using the mic, browser window titles).
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--callcheck" {
+    try? MeetingDetector.report().write(toFile: CommandLine.arguments[2], atomically: true, encoding: .utf8)
+    exit(0)
+}
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--miccheck" {
+    SelfTest.micCheck(to: CommandLine.arguments[2])
+    exit(0)
+}
+
 // Downloads one known Whisper model into the models folder, as a fresh install would.
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--download" {
     guard let model = WhisperModels.model(CommandLine.arguments[2]) else { print("unknown model"); exit(1) }

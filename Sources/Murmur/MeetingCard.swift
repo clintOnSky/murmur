@@ -96,7 +96,9 @@ final class CardController {
 
         panel.contentView?.layoutSubtreeIfNeeded()
         let size = panel.contentView!.fittingSize
-        if let screen = NSScreen.main {
+        // The screen you're working on (where the pointer is), not always the main display.
+        let pointer = NSEvent.mouseLocation
+        if let screen = NSScreen.screens.first(where: { NSMouseInRect(pointer, $0.frame, false) }) ?? NSScreen.main {
             let f = screen.visibleFrame
             panel.setFrame(NSRect(x: f.maxX - size.width, y: f.maxY - size.height, width: size.width, height: size.height), display: true)
         }
