@@ -109,7 +109,7 @@ struct Shortcut: Codable, Equatable {
 
 /// Watches the dictation shortcut system-wide and reports press / release.
 ///
-/// A Quartz event tap, as in Wispr Flow's helper. Modifier-only shortcuts (fn, ⌃⌥) are seen in
+/// A Quartz event tap. Modifier-only shortcuts (fn, ⌃⌥) are seen in
 /// `flagsChanged`; pressing another key while they're held marks the hold as some other shortcut
 /// (fn+F1, ⌃⌥→ ...) and cancels it. A shortcut with a key (⌃⌥Space) is swallowed, so the app in
 /// front never sees it and its own shortcuts can't clash.

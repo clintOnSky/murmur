@@ -19,7 +19,7 @@ struct Settings: Codable, Equatable {
     var ollamaURL: String = "http://127.0.0.1:11434"
 
     /// Names and words Whisper should spell your way. Also given to the cleanup model.
-    var vocabulary: [String] = ["Claude", "Murmur", "Wispr Flow", "Ollama"]
+    var vocabulary: [String] = ["Claude", "Murmur", "Ollama"]
     /// Spoken phrase -> what gets typed. Matched as whole words, ignoring case.
     var replacements: [String: String] = ["new paragraph": "\n\n", "smiley face": ":)"]
 

@@ -1,7 +1,7 @@
 import Foundation
 
 /// Optional AI "polish": a small local model (through Ollama) tidies the transcript.
-/// Wispr Flow does this with large hosted models; here everything stays on the Mac.
+/// Hosted dictation apps do this with large cloud models; here everything stays on the Mac.
 /// If Ollama is off, slow, or returns something suspicious, the input text is used.
 /// The default cleanup is the rule-based `RuleCleaner`, which needs no model at all.
 enum Cleanup {

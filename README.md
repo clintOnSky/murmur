@@ -5,6 +5,10 @@ Everything runs on this Mac. Speech is transcribed by Whisper (whisper.cpp) and
 tidied by built-in rules (or, if you choose, a small local model in Ollama).
 Nothing is sent to the internet.
 
+Murmur is free and open source under the [GPL-3.0](LICENSE). Get the latest installer from
+[Releases](https://github.com/clintOnSky/murmur/releases). Bug reports, ideas and pull requests are welcome: see
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## How it compares to Wispr Flow
 
 | | Wispr Flow | Murmur |
@@ -179,3 +183,18 @@ updates, for you and for everyone you share it with. On this Mac it's in the log
 "Murmur Signing p12 password"). Keep it: a build signed with any other certificate makes everyone allow
 Murmur again. Without it, `./build.sh` still works but signs ad hoc, and that build loses its permissions on
 every rebuild.
+
+## Contributing
+See [CONTRIBUTING.md](CONTRIBUTING.md) for building, testing and sending pull requests. Report security or privacy
+problems privately as [SECURITY.md](SECURITY.md) describes, not as issues. Everyone taking part follows the
+[code of conduct](CODE_OF_CONDUCT.md).
+
+## License
+Copyright © 2026 clintOnSky and contributors.
+
+Murmur is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License,
+version 3 or (at your option) any later version. It comes with no warranty. See [LICENSE](LICENSE). An app built on
+Murmur that's shared with others must also be released, with its source, under the GPL.
+
+Murmur builds in whisper.cpp (MIT License) and downloads OpenAI's Whisper models (MIT License). See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

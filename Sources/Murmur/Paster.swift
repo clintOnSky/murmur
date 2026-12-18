@@ -2,7 +2,7 @@ import Cocoa
 
 /// Types text into whatever app has focus.
 ///
-/// Like Wispr Flow: save everything on the clipboard (text, images, rich text...),
+/// Save everything on the clipboard (text, images, rich text...),
 /// put the transcript there, press ⌘V for the user, then put the old clipboard back.
 enum Paster {
     static func paste(_ text: String) {

@@ -29,6 +29,7 @@ done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Murmur.icns"
 cp Icon/out/menubar.png "$APP/Contents/Resources/MenuBarIcon.png"
 cp Icon/out/menubar@2x.png "$APP/Contents/Resources/MenuBarIcon@2x.png"
+cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"   # GPL text, and whisper.cpp's MIT notice
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
