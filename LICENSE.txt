@@ -1,0 +1,10 @@
+Murmur
+Copyright © 2026 clintOnSky. All rights reserved.
+
+You may install and use Murmur on your own Macs for free. You may not sell, republish or change it, or share
+changed copies.
+
+Murmur is provided "as is", without warranty of any kind. To the extent the law allows, the author is not liable
+for any damages from using it. Nothing here limits rights you have by law.
+
+Murmur includes other people's work under its own licenses: see THIRD_PARTY_NOTICES.md.
